@@ -209,8 +209,8 @@ const DEFAULT_THEME_BUNDLE: ThemeBundle = {
 let availableThemes: ThemeListItem[] = [];
 let currentThemeId = "academic";
 let currentThemeBundle: ThemeBundle = DEFAULT_THEME_BUNDLE;
-let currentMeta: LmDocMeta = { ...DEMO_AST.meta };
-let currentDocName = DEMO_AST.meta?.title ?? "演示文档";
+let currentMeta: LmDocMeta = { title: "", theme_id: "academic" };
+let currentDocName = "";
 let isDirty = false;
 let lastRawPaste = "";
 let lastRawHtml: string | null = null;
@@ -1613,7 +1613,10 @@ function mountEditor(): EditorView {
   const mount = document.getElementById("editor");
   if (!mount) throw new Error("Missing #editor mount element");
 
-  const initialDoc = astToProseMirrorDoc(DEMO_AST);
+  const initialDoc = astToProseMirrorDoc({
+    type: "doc",
+    content: [{ type: "paragraph", content: [] }],
+  });
   const state = EditorState.create({
     doc: initialDoc,
     plugins: [
@@ -2556,15 +2559,21 @@ function boot(): void {
     }
     styleEl.textContent = DEFAULT_THEME_BUNDLE.css;
 
-    requestAnimationFrame(() => {
-      void invoke("show_main_window").catch(() => {});
-    });
+    const revealWindow = () => {
+      requestAnimationFrame(() => {
+        void invoke("show_main_window").catch(() => {});
+      });
+    };
 
     // Register OS file-open listener first, then consume any launch-time file argument
+    // before loading the fallback demo document and revealing the window.
     void (async () => {
+      let openedExternal = false;
+      let pendingEventOpen: Promise<void> | null = null;
       try {
         await listen<OpenTextResponse>("lmdoc://open-file", (event) => {
-          void applyIncomingOpenFile(view, event.payload);
+          openedExternal = true;
+          pendingEventOpen = applyIncomingOpenFile(view, event.payload);
         });
       } catch {
         // Ignore when running outside Tauri webview
@@ -2572,13 +2581,23 @@ function boot(): void {
       try {
         const pending = await invoke<OpenTextResponse | null>("take_pending_open_file");
         if (pending && !pending.cancelled && pending.content != null && pending.filename) {
+          openedExternal = true;
           await applyIncomingOpenFile(view, pending);
-          return;
         }
       } catch (err) {
         showToast(t(`打开启动文件失败：${String(err)}`, `Failed to open file: ${String(err)}`), 5000);
       }
-      checkDraftRecovery(view);
+      if (pendingEventOpen) {
+        await pendingEventOpen;
+      }
+      if (!openedExternal) {
+        currentDocName = DEMO_AST.meta?.title ?? t("演示文档", "Demo Document");
+        currentMeta = { ...DEMO_AST.meta, theme_id: currentThemeId };
+        isDirty = false;
+        resetEditorDocument(view, astToProseMirrorDoc(DEMO_AST));
+        checkDraftRecovery(view);
+      }
+      revealWindow();
     })();
 
     // Sync custom themes asynchronously after first paint without blocking startup
