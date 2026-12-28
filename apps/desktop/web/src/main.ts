@@ -298,15 +298,6 @@ function updateStatusBar(view: EditorView): void {
     if (tableCount > 0) parts.push(t(`${tableCount} 表格`, `${tableCount} tables`));
     statusEl.textContent = parts.join(" · ");
   }
-  const zoomLabel = document.getElementById("zoom-val-label");
-  if (zoomLabel) {
-    zoomLabel.textContent =
-      currentZoom === "fit"
-        ? currentMode === "wysiwyg"
-          ? `${Math.round(currentFitScale * 100)}%`
-          : t("全宽", "Fit")
-        : `${currentZoom}%`;
-  }
 }
 
 function scheduleDerivedUiUpdate(view: EditorView): void {
@@ -2350,11 +2341,6 @@ function applyStaticHtmlI18n(): void {
     mdEl.placeholder = t("输入或粘贴 Markdown…", "Write or paste Markdown…");
   }
 
-  const zoomOutBtn = document.getElementById("zoom-out-btn");
-  if (zoomOutBtn) zoomOutBtn.title = t("缩小", "Zoom Out");
-  const zoomInBtn = document.getElementById("zoom-in-btn");
-  if (zoomInBtn) zoomInBtn.title = t("放大", "Zoom In");
-
   const modalCopyBtn = document.getElementById("lmdoc-modal-copy");
   if (modalCopyBtn) modalCopyBtn.textContent = t("复制", "Copy");
   const modalCloseBtn = document.getElementById("lmdoc-modal-close");
@@ -2453,16 +2439,6 @@ function bindChromeControls(view: EditorView): void {
         wrapMarkdownSelection(mdEl, "[", "](https://)", t("链接文字", "link text"));
       }
     });
-  }
-
-  const zoomOutBtn = document.getElementById("zoom-out-btn");
-  const zoomInBtn = document.getElementById("zoom-in-btn");
-  const baseZoomPct = () => (currentZoom === "fit" ? Math.round(currentFitScale * 100) : currentZoom);
-  if (zoomOutBtn) {
-    zoomOutBtn.onclick = () => applyZoom(baseZoomPct() - 10, view);
-  }
-  if (zoomInBtn) {
-    zoomInBtn.onclick = () => applyZoom(baseZoomPct() + 10, view);
   }
 
   const backdrop = document.getElementById("lmdoc-modal-backdrop");
