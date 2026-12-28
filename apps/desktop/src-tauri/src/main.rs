@@ -570,31 +570,29 @@ fn render_html_to_pdf_webview2(
                 let Some(wv) = sender else {
                     return Ok(());
                 };
-                unsafe {
-                    let mut raw_src = PWSTR::null();
-                    if wv.Source(&mut raw_src).is_ok() {
-                        let src_str = take_pwstr(raw_src);
-                        if !src_str.to_ascii_lowercase().starts_with("file://") {
-                            return Ok(());
-                        }
-                    }
-                    if done.swap(true, Ordering::SeqCst) {
+                let mut raw_src = PWSTR::null();
+                if wv.Source(&mut raw_src).is_ok() {
+                    let src_str = take_pwstr(raw_src);
+                    if !src_str.to_ascii_lowercase().starts_with("file://") {
                         return Ok(());
                     }
-                    if let Ok(tok) = token_for_cb.lock() {
-                        if *tok != 0 {
-                            let _ = wv.remove_NavigationCompleted(*tok);
-                        }
-                    }
-                    if let Some(a) = args {
-                        let mut ok = BOOL(0);
-                        if a.IsSuccess(&mut ok).is_ok() && !ok.as_bool() {
-                            let _ = tx_cb.send(Err("内置 WebView2 加载导出页面失败".to_string()));
-                            return Ok(());
-                        }
-                    }
-                    let _ = tx_cb.send(Ok(()));
                 }
+                if done.swap(true, Ordering::SeqCst) {
+                    return Ok(());
+                }
+                if let Ok(tok) = token_for_cb.lock() {
+                    if *tok != 0 {
+                        let _ = wv.remove_NavigationCompleted(*tok);
+                    }
+                }
+                if let Some(a) = args {
+                    let mut ok = BOOL(0);
+                    if a.IsSuccess(&mut ok).is_ok() && !ok.as_bool() {
+                        let _ = tx_cb.send(Err("内置 WebView2 加载导出页面失败".to_string()));
+                        return Ok(());
+                    }
+                }
+                let _ = tx_cb.send(Ok(()));
                 Ok(())
             },
         ));
