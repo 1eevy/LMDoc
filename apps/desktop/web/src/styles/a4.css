@@ -1320,6 +1320,7 @@ html[data-color-scheme="dark"] .lmdoc-math-snippet-btn:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 16px;
   height: 26px;
   padding: 0 14px;
   background: #f8fafc;
@@ -1330,36 +1331,31 @@ html[data-color-scheme="dark"] .lmdoc-math-snippet-btn:hover {
   flex-shrink: 0;
 }
 
-.lmdoc-status-right {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  color: #94a3b8;
+#lmdoc-status {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
-/* Non-blocking Toast Notification */
-.lmdoc-toast {
-  position: fixed;
-  bottom: 40px;
-  left: 50%;
-  transform: translateX(-50%) translateY(16px);
-  background: #0f172a;
-  color: #f8fafc;
-  padding: 8px 16px;
-  border-radius: 8px;
-  font-size: 12.5px;
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.25);
+/* Bottom-Right Inline Status Notification */
+.lmdoc-status-msg {
+  margin-left: auto;
+  min-width: 0;
+  max-width: 60%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
+  color: #475569;
   opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.2s, transform 0.2s;
-  z-index: 2000;
-  max-width: 80vw;
-  white-space: pre-wrap;
+  transition: opacity 0.25s ease;
 }
 
-.lmdoc-toast.is-visible {
+.lmdoc-status-msg.is-visible {
   opacity: 1;
-  transform: translateX(-50%) translateY(0);
+}
+
+.lmdoc-status-msg.is-error {
+  color: #b91c1c;
 }
 
 /* Draft Auto-Recovery Banner */
@@ -1470,40 +1466,6 @@ html[data-color-scheme="dark"] .lmdoc-math-snippet-btn:hover {
   border-color: #1d4ed8;
 }
 
-/* Status Bar Quick Zoom Controls */
-
-.lmdoc-status-zoom {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.lmdoc-status-zoom-btn {
-  border: 1px solid #cbd5e1;
-  background: #ffffff;
-  color: #475569;
-  width: 18px;
-  height: 18px;
-  line-height: 14px;
-  border-radius: 4px;
-  font-size: 12px;
-  cursor: pointer;
-  padding: 0;
-}
-
-.lmdoc-status-zoom-btn:hover {
-  background: #e2e8f0;
-  color: #0f172a;
-}
-
-.lmdoc-status-zoom-val {
-  min-width: 48px;
-  text-align: center;
-  font-size: 11px;
-  color: #475569;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
 
 /* Raw Text Modal */
 .lmdoc-modal-backdrop {
@@ -1655,7 +1617,6 @@ html[data-color-scheme="dark"] .lmdoc-toolbar-btn,
 html[data-color-scheme="dark"] .lmdoc-menubar-icon-btn,
 html[data-color-scheme="dark"] .lmdoc-zoom-select,
 html[data-color-scheme="dark"] .lmdoc-toolbar-select,
-html[data-color-scheme="dark"] .lmdoc-status-zoom-btn,
 html[data-color-scheme="dark"] .lmdoc-btn-xs,
 html[data-color-scheme="dark"] .lmdoc-find-input {
   background: #0f172a;
@@ -1669,8 +1630,7 @@ html[data-color-scheme="dark"] .lmdoc-toolbar-btn {
 }
 
 html[data-color-scheme="dark"] .lmdoc-toolbar-btn:hover,
-html[data-color-scheme="dark"] .lmdoc-menubar-icon-btn:hover,
-html[data-color-scheme="dark"] .lmdoc-status-zoom-btn:hover {
+html[data-color-scheme="dark"] .lmdoc-menubar-icon-btn:hover {
   background: #334155;
   border-color: #475569;
   color: #f8fafc;
@@ -1861,8 +1821,12 @@ html[data-color-scheme="dark"] .lmdoc-outline-badge {
   color: #cbd5e1;
 }
 
-html[data-color-scheme="dark"] .lmdoc-status-zoom-val {
-  color: #cbd5e1;
+html[data-color-scheme="dark"] .lmdoc-status-msg {
+  color: #94a3b8;
+}
+
+html[data-color-scheme="dark"] .lmdoc-status-msg.is-error {
+  color: #f87171;
 }
 
 html[data-color-scheme="dark"] .lmdoc-draft-banner {
@@ -2200,8 +2164,7 @@ html[data-color-scheme="dark"] .lmdoc-figure-error {
   .lmdoc-page-break-widget,
   .lmdoc-page-guide,
   .lmdoc-page-label,
-  .lmdoc-md-wrap,
-  .lmdoc-toast {
+  .lmdoc-md-wrap {
     display: none !important;
   }
 

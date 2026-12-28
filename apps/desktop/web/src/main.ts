@@ -235,16 +235,20 @@ const AUTOSAVE_KEY = "lmdoc_autosave_draft_v1";
 const AUTOSAVE_MD_KEY = "lmdoc_autosave_md_v1";
 const COLOR_SCHEME_KEY = "lmdoc_color_scheme_v1";
 
-function showToast(message: string, durationMs = 3200): void {
-  const el = document.getElementById("lmdoc-toast");
+function showToast(message: string, durationMs = 7000): void {
+  const el = document.getElementById("lmdoc-status-msg");
   if (!el) return;
+  const isError = /失败|错误|无效|无法|failed|error|invalid/i.test(message);
+  const effectiveMs = isError ? Math.max(durationMs, 10000) : Math.max(durationMs, 6500);
   el.textContent = message;
+  el.title = message;
+  el.classList.toggle("is-error", isError);
   el.classList.add("is-visible");
   if (toastTimer !== null) window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => {
     el.classList.remove("is-visible");
     toastTimer = null;
-  }, durationMs);
+  }, effectiveMs);
 }
 
 function sanitizeBaseName(raw: string): string {
