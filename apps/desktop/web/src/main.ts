@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import "katex/dist/katex.min.css";
 import { baseKeymap, chainCommands, setBlockType, toggleMark } from "prosemirror-commands";
 import { history, redo, undo } from "prosemirror-history";
@@ -986,34 +987,48 @@ async function healLegacyInlineCodeAst(ast: LmDocAst): Promise<LmDocAst> {
   }
 }
 
+async function applyOpenedProjectText(view: EditorView, filename: string, text: string): Promise<void> {
+  try {
+    const rawParsed = JSON.parse(text) as LmDocAst;
+    if (rawParsed?.type !== "doc" || !Array.isArray(rawParsed.content)) {
+      throw new Error(t("不是有效的 LMDoc 项目 JSON 文件", "Invalid LMDoc project JSON file"));
+    }
+    const parsed = await healLegacyInlineCodeAst(rawParsed);
+    currentMarkdownPath = null;
+    currentMarkdownSource = null;
+    currentDocName = parsed.meta?.title || filename.replace(/\.lmdoc\.json$|\.json$/i, "");
+    currentMeta = { ...(parsed.meta ?? {}), title: currentDocName };
+    isDirty = false;
+    const pmDoc = astToProseMirrorDoc(parsed);
+    resetEditorDocument(view, pmDoc);
+    if (parsed.meta?.theme_id) {
+      void applyTheme(parsed.meta.theme_id, view);
+    }
+    if (currentMode === "markdown") {
+      const mdEl = document.getElementById("md-editor") as HTMLTextAreaElement | null;
+      if (mdEl) mdEl.value = astToMarkdown(parsed);
+    }
+    showToast(t(`已打开项目：${filename}`, `Opened project: ${filename}`));
+  } catch (err) {
+    showToast(t(`打开项目失败：${String(err)}`, `Failed to open project: ${String(err)}`), 5000);
+  }
+}
+
+async function applyIncomingOpenFile(view: EditorView, resp: OpenTextResponse): Promise<void> {
+  if (resp.cancelled || resp.content == null || !resp.filename) return;
+  if (/\.(lmdoc\.json|lmdoc|json)$/i.test(resp.filename)) {
+    const trimmed = resp.content.trimStart();
+    if (trimmed.startsWith("{")) {
+      await applyOpenedProjectText(view, resp.filename, resp.content);
+      return;
+    }
+  }
+  await applyOpenedTextFile(view, resp.filename, resp.content, resp.path ?? null);
+}
+
 function openProjectFile(view: EditorView): void {
   pickLocalFile(".json,.lmdoc.json,application/json", (filename, text) => {
-    void (async () => {
-      try {
-        const rawParsed = JSON.parse(text) as LmDocAst;
-        if (rawParsed?.type !== "doc" || !Array.isArray(rawParsed.content)) {
-          throw new Error(t("不是有效的 LMDoc 项目 JSON 文件", "Invalid LMDoc project JSON file"));
-        }
-        const parsed = await healLegacyInlineCodeAst(rawParsed);
-        currentMarkdownPath = null;
-        currentMarkdownSource = null;
-        currentDocName = parsed.meta?.title || filename.replace(/\.lmdoc\.json$|\.json$/i, "");
-        currentMeta = { ...(parsed.meta ?? {}), title: currentDocName };
-        isDirty = false;
-        const pmDoc = astToProseMirrorDoc(parsed);
-        resetEditorDocument(view, pmDoc);
-        if (parsed.meta?.theme_id) {
-          void applyTheme(parsed.meta.theme_id, view);
-        }
-        if (currentMode === "markdown") {
-          const mdEl = document.getElementById("md-editor") as HTMLTextAreaElement | null;
-          if (mdEl) mdEl.value = astToMarkdown(parsed);
-        }
-        showToast(t(`已打开项目：${filename}`, `Opened project: ${filename}`));
-      } catch (err) {
-        showToast(t(`打开项目失败：${String(err)}`, `Failed to open project: ${String(err)}`), 5000);
-      }
-    })();
+    void applyOpenedProjectText(view, filename, text);
   });
 }
 
@@ -2545,6 +2560,27 @@ function boot(): void {
       void invoke("show_main_window").catch(() => {});
     });
 
+    // Register OS file-open listener first, then consume any launch-time file argument
+    void (async () => {
+      try {
+        await listen<OpenTextResponse>("lmdoc://open-file", (event) => {
+          void applyIncomingOpenFile(view, event.payload);
+        });
+      } catch {
+        // Ignore when running outside Tauri webview
+      }
+      try {
+        const pending = await invoke<OpenTextResponse | null>("take_pending_open_file");
+        if (pending && !pending.cancelled && pending.content != null && pending.filename) {
+          await applyIncomingOpenFile(view, pending);
+          return;
+        }
+      } catch (err) {
+        showToast(t(`打开启动文件失败：${String(err)}`, `Failed to open file: ${String(err)}`), 5000);
+      }
+      checkDraftRecovery(view);
+    })();
+
     // Sync custom themes asynchronously after first paint without blocking startup
     window.setTimeout(() => {
       void refreshThemeCatalog().then((list) => {
@@ -2554,8 +2590,6 @@ function boot(): void {
         }
       });
     }, 0);
-
-    checkDraftRecovery(view);
   } catch (err) {
     console.error("LMDoc boot failed:", err);
     showBootError(err);

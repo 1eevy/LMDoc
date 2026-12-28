@@ -12,9 +12,16 @@ use serde::Serialize;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use tauri::Manager;
 
 static MAIN_WINDOW_SHOWN: AtomicBool = AtomicBool::new(false);
+static FRONTEND_READY: AtomicBool = AtomicBool::new(false);
+static PENDING_OPEN_FILES: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
+
+fn pending_open_files() -> &'static Mutex<Vec<PathBuf>> {
+    PENDING_OPEN_FILES.get_or_init(|| Mutex::new(Vec::new()))
+}
 
 fn reveal_main_window(window: &tauri::WebviewWindow) {
     if !MAIN_WINDOW_SHOWN.swap(true, Ordering::SeqCst) {
@@ -67,7 +74,7 @@ struct SaveTextResponse {
     path: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 struct OpenTextResponse {
     cancelled: bool,
     path: Option<String>,
@@ -1344,6 +1351,108 @@ async fn save_text_file(filename: String, content: String) -> Result<SaveTextRes
     .map_err(|e| format!("保存任务异常中断: {e}"))?
 }
 
+fn read_open_text_response(path: PathBuf) -> Result<OpenTextResponse, String> {
+    let clean_path = lmdoc_pdf::strip_verbatim_prefix(&path);
+    let meta = std::fs::metadata(&clean_path).map_err(|e| format!("读取文件信息失败: {e}"))?;
+    if !meta.is_file() {
+        return Err("目标不是有效文件".to_string());
+    }
+    if meta.len() > MAX_OPEN_TEXT_BYTES {
+        return Err(format!(
+            "文件过大（{:.1} MB），最大支持 50 MB 文本文件",
+            meta.len() as f64 / (1024.0 * 1024.0)
+        ));
+    }
+    let raw = std::fs::read_to_string(&clean_path).map_err(|e| format!("读取文件失败: {e}"))?;
+    let content = raw.strip_prefix('\u{FEFF}').unwrap_or(&raw).to_string();
+    let filename = clean_path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "未命名.md".to_string());
+    Ok(OpenTextResponse {
+        cancelled: false,
+        path: Some(clean_path.display().to_string()),
+        filename: Some(filename),
+        content: Some(content),
+    })
+}
+
+fn resolve_cli_file_arg(raw: &std::ffi::OsStr) -> Option<PathBuf> {
+    let s = raw.to_string_lossy();
+    let trimmed = s.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return None;
+    }
+    if trimmed.starts_with("file://") {
+        if let Ok(url) = tauri::Url::parse(trimmed) {
+            if let Ok(p) = url.to_file_path() {
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+        return None;
+    }
+    let candidate = PathBuf::from(raw);
+    if candidate.is_file() {
+        return Some(candidate);
+    }
+    None
+}
+
+fn collect_cli_open_files() {
+    let mut paths: Vec<PathBuf> = std::env::args_os()
+        .skip(1)
+        .filter_map(|arg| resolve_cli_file_arg(&arg))
+        .collect();
+    if paths.is_empty() {
+        return;
+    }
+    if let Ok(mut queue) = pending_open_files().lock() {
+        queue.append(&mut paths);
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn handle_opened_file_path(app: &tauri::AppHandle, path: PathBuf) {
+    use tauri::Emitter;
+    if !path.is_file() {
+        return;
+    }
+    if !FRONTEND_READY.load(Ordering::SeqCst) {
+        if let Ok(mut queue) = pending_open_files().lock() {
+            queue.push(path);
+        }
+        return;
+    }
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        if let Ok(resp) = read_open_text_response(path) {
+            if let Some(win) = handle.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+            let _ = handle.emit("lmdoc://open-file", resp);
+        }
+    });
+}
+
+#[tauri::command]
+async fn take_pending_open_file() -> Result<Option<OpenTextResponse>, String> {
+    FRONTEND_READY.store(true, Ordering::SeqCst);
+    let next_path = pending_open_files()
+        .lock()
+        .ok()
+        .and_then(|mut q| q.pop());
+    let Some(path) = next_path else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || read_open_text_response(path).map(Some))
+        .await
+        .map_err(|e| format!("打开启动文件异常中断: {e}"))?
+}
+
 #[tauri::command]
 async fn open_text_file(prompt: Option<String>) -> Result<OpenTextResponse, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -1356,32 +1465,16 @@ async fn open_text_file(prompt: Option<String>) -> Result<OpenTextResponse, Stri
                 content: None,
             });
         };
-        let meta = std::fs::metadata(&path).map_err(|e| format!("读取文件信息失败: {e}"))?;
-        if meta.len() > MAX_OPEN_TEXT_BYTES {
-            return Err(format!(
-                "文件过大（{:.1} MB），最大支持 50 MB 文本文件",
-                meta.len() as f64 / (1024.0 * 1024.0)
-            ));
-        }
-        let content = std::fs::read_to_string(&path).map_err(|e| format!("读取文件失败: {e}"))?;
-        let filename = path
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "未命名.md".to_string());
-        Ok(OpenTextResponse {
-            cancelled: false,
-            path: Some(path.display().to_string()),
-            filename: Some(filename),
-            content: Some(content),
-        })
+        read_open_text_response(path)
     })
     .await
     .map_err(|e| format!("打开文件任务异常中断: {e}"))?
 }
 
 fn main() {
+    collect_cli_open_files();
     prune_image_cache_background();
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .setup(|app| {
             let handle = app.handle().clone();
             std::thread::spawn(move || {
@@ -1394,6 +1487,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             show_main_window,
+            take_pending_open_file,
             clean_paste,
             purify_ast,
             print_document,
@@ -1408,6 +1502,19 @@ fn main() {
             save_text_file,
             open_text_file,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running LMDoc Tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building LMDoc Tauri application");
+
+    app.run(|app_handle, event| {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if let tauri::RunEvent::Opened { urls } = event {
+            for url in urls {
+                if let Ok(path) = url.to_file_path() {
+                    handle_opened_file_path(app_handle, path);
+                }
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        let _ = (app_handle, event);
+    });
 }

@@ -220,6 +220,26 @@ jobs:
             <true/>
             <key>NSSupportsAutomaticGraphicsSwitching</key>
             <true/>
+            <key>CFBundleDocumentTypes</key>
+            <array>
+              <dict>
+                <key>CFBundleTypeExtensions</key>
+                <array>
+                  <string>md</string>
+                  <string>markdown</string>
+                  <string>lmdoc</string>
+                </array>
+                <key>CFBundleTypeName</key>
+                <string>Markdown / LMDoc Document</string>
+                <key>CFBundleTypeRole</key>
+                <string>Editor</string>
+                <key>LSItemContentTypes</key>
+                <array>
+                  <string>net.daringfireball.markdown</string>
+                  <string>public.plain-text</string>
+                </array>
+              </dict>
+            </array>
           </dict>
           </plist>
           PLIST
