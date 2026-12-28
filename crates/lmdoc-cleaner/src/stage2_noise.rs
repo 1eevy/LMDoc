@@ -97,6 +97,9 @@ pub fn purify_noise(input: &str, opts: &CleanOptions, stats: &mut CleanStats) ->
 /// Strips `<think>` / `<thinking>` / `<thought>` / `<antThinking>` / `<grok:render>` blocks
 /// only outside fenced code blocks so documentation/code examples are never corrupted.
 fn strip_think_blocks_outside_fences(input: &str) -> String {
+    if !input.contains('<') {
+        return input.to_string();
+    }
     static THINK_RE: OnceLock<Regex> = OnceLock::new();
     static ARTIFACT_TAG_RE: OnceLock<Regex> = OnceLock::new();
     let re = THINK_RE.get_or_init(|| {
@@ -208,6 +211,9 @@ fn strip_citations_outside_protected_spans(line: &str, stats: &mut CleanStats) -
 }
 
 fn strip_citations_in_plain_segment(seg: &str, stats: &mut CleanStats) -> String {
+    if !seg.contains('[') && !seg.contains('【') && !seg.contains('\u{E200}') && !seg.contains("contentReference") {
+        return seg.to_string();
+    }
     static CITATION_RE: OnceLock<Regex> = OnceLock::new();
     let re = CITATION_RE.get_or_init(|| {
         Regex::new(
@@ -309,13 +315,15 @@ fn is_leaked_ui_chrome_line(trimmed: &str, following_lines: &[&str]) -> bool {
         return true;
     }
     // Merged code-block header chrome when browser selection flattens `<span>python</span><button>Copy code</button>`
-    static MERGED_CODE_CHROME_RE: OnceLock<Regex> = OnceLock::new();
-    let merged_re = MERGED_CODE_CHROME_RE.get_or_init(|| {
-        Regex::new(r"^(?i)[a-z0-9_+#.-]{1,16}\s*(?:Copy code|复制代码|编辑代码|运行代码)$")
-            .unwrap()
-    });
-    if merged_re.is_match(trimmed) {
-        return true;
+    if trimmed.len() <= 40 && (trimmed.contains("Copy") || trimmed.contains("copy") || trimmed.contains("代码")) {
+        static MERGED_CODE_CHROME_RE: OnceLock<Regex> = OnceLock::new();
+        let merged_re = MERGED_CODE_CHROME_RE.get_or_init(|| {
+            Regex::new(r"^(?i)[a-z0-9_+#.-]{1,16}\s*(?:Copy code|复制代码|编辑代码|运行代码)$")
+                .unwrap()
+        });
+        if merged_re.is_match(trimmed) {
+            return true;
+        }
     }
     // Ambiguous single-word UI chrome or leaked bare language label (e.g. `python` left behind
     // after `<button>Copy code</button>` is stripped): ONLY strip if immediately followed by a code fence.
@@ -380,6 +388,13 @@ fn is_leaked_ui_chrome_line(trimmed: &str, following_lines: &[&str]) -> bool {
 }
 
 fn is_thinking_duration_header(trimmed: &str) -> bool {
+    if trimmed.is_empty() || trimmed.len() > 160 {
+        return false;
+    }
+    let first = trimmed.chars().next().unwrap();
+    if !matches!(first, '已' | '深' | '思' | '搜' | '显' | '隐' | 'T' | 'S' | 'R' | 'H') {
+        return false;
+    }
     static THINK_HEADER_RE: OnceLock<Regex> = OnceLock::new();
     let re = THINK_HEADER_RE.get_or_init(|| {
         Regex::new(
@@ -428,10 +443,12 @@ fn normalize_emoji_bullet_line(line: &str) -> String {
     }
 
     // Fullwidth-paren ordered bullets from Chinese mobile LLM apps: `1）内容` -> `1. 内容`
-    static FULLWIDTH_OL_RE: OnceLock<Regex> = OnceLock::new();
-    let fw_ol = FULLWIDTH_OL_RE.get_or_init(|| Regex::new(r"^([1-9]\d?)）\s*(\S.*)$").unwrap());
-    if let Some(caps) = fw_ol.captures(trimmed_start) {
-        return format!("{indent}{}. {}", &caps[1], &caps[2]);
+    if trimmed_start.as_bytes().first().is_some_and(|b| b.is_ascii_digit()) && trimmed_start.contains('）') {
+        static FULLWIDTH_OL_RE: OnceLock<Regex> = OnceLock::new();
+        let fw_ol = FULLWIDTH_OL_RE.get_or_init(|| Regex::new(r"^([1-9]\d?)）\s*(\S.*)$").unwrap());
+        if let Some(caps) = fw_ol.captures(trimmed_start) {
+            return format!("{indent}{}. {}", &caps[1], &caps[2]);
+        }
     }
 
     line.to_string()

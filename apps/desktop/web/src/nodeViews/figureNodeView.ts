@@ -554,8 +554,20 @@ export class FigureNodeView implements NodeView {
 
   update(node: PMNode): boolean {
     if (node.type !== this.node.type) return false;
+    const prev = this.node.attrs;
+    const next = node.attrs;
+    const unchanged =
+      prev.src === next.src &&
+      prev.alt === next.alt &&
+      prev.caption === next.caption &&
+      prev.diagram_kind === next.diagram_kind &&
+      prev.diagram_source === next.diagram_source &&
+      prev.width_pct === next.width_pct &&
+      prev.align === next.align;
     this.node = node;
-    this.render();
+    if (!unchanged) {
+      this.render();
+    }
     return true;
   }
 

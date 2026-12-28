@@ -1511,6 +1511,11 @@ fn main() {
                     reveal_main_window(&win);
                 }
             });
+            // Pre-compile cleaner regex DFAs in the background when starting blank
+            // so the first paste or .md import has zero regex cold-start latency.
+            std::thread::spawn(|| {
+                lmdoc_cleaner::warm_up();
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

@@ -115,7 +115,13 @@ export function createA4PaginationPlugin(options: A4PaginationOptions): Plugin<D
         }, 60);
       };
 
-      const observer = new ResizeObserver(() => scheduleMeasure(true));
+      let lastObservedWidth = editorView.dom.clientWidth;
+      const observer = new ResizeObserver(() => {
+        const nextWidth = editorView.dom.clientWidth;
+        if (Math.abs(nextWidth - lastObservedWidth) < 1) return;
+        lastObservedWidth = nextWidth;
+        scheduleMeasure(true);
+      });
       observer.observe(editorView.dom);
       const onCompositionEnd = () => scheduleMeasure(false);
       editorView.dom.addEventListener("compositionend", onCompositionEnd);

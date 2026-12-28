@@ -435,178 +435,203 @@ fn looks_like_bare_standalone_latex_line(trimmed: &str) -> bool {
 }
 
 fn normalize_plain_segment(seg: &str, stats: &mut CleanStats) -> String {
+    // Fast path: skip all 8 regexes and intermediate String allocations on clean prose lines
+    let has_bs = seg.contains('\\');
+    let has_bold = seg.contains("**");
+    if !has_bs && !has_bold {
+        return seg.to_string();
+    }
+
     static DOUBLE_ESC_DISPLAY_RE: OnceLock<Regex> = OnceLock::new();
     static DOUBLE_ESC_PAREN_RE: OnceLock<Regex> = OnceLock::new();
     static ESCAPED_DOLLAR_MATH_RE: OnceLock<Regex> = OnceLock::new();
     static INLINE_DISPLAY_RE: OnceLock<Regex> = OnceLock::new();
     static INLINE_PAREN_RE: OnceLock<Regex> = OnceLock::new();
     static BARE_PAREN_LATEX_RE: OnceLock<Regex> = OnceLock::new();
-    static CJK_BOLD_RE: OnceLock<Regex> = OnceLock::new();
-
-    // 1. Double-escaped \\[ ... \\] and \\( ... \\) from Gemini App / Qwen / Kimi / Notion
-    let dbl_display_re = DOUBLE_ESC_DISPLAY_RE.get_or_init(|| Regex::new(r"\\\\\[(.+?)\\\\\]").unwrap());
-    let mut s = dbl_display_re
-        .replace_all(seg, |caps: &regex::Captures| {
-            let inner = caps[1].trim();
-            if !looks_like_math_content(inner) {
-                return caps[0].to_string();
-            }
-            stats.normalized_math_delimiters += 1;
-            format!("$${inner}$$")
-        })
-        .into_owned();
-
-    let dbl_paren_re = DOUBLE_ESC_PAREN_RE.get_or_init(|| Regex::new(r"\\\\\((.+?)\\\\\)").unwrap());
-    s = dbl_paren_re
-        .replace_all(&s, |caps: &regex::Captures| {
-            let inner = caps[1].trim();
-            if !looks_like_math_content(inner) {
-                return caps[0].to_string();
-            }
-            stats.normalized_math_delimiters += 1;
-            format!("${inner}$")
-        })
-        .into_owned();
-
-    // 2. Single-line embedded \[ ... \] -> $$...$$ (guarded against escaped Markdown brackets like `\[确定\]`)
-    let display_re = INLINE_DISPLAY_RE.get_or_init(|| Regex::new(r"\\\[(.+?)\\\]").unwrap());
-    s = display_re
-        .replace_all(&s, |caps: &regex::Captures| {
-            let inner = caps[1].trim();
-            if !looks_like_math_content(inner) {
-                return caps[0].to_string();
-            }
-            stats.normalized_math_delimiters += 1;
-            format!("$${inner}$$")
-        })
-        .into_owned();
-
-    // 3. \( ... \) -> $...$ (guarded against escaped CJK parentheticals like `\(见下文\)`)
-    let paren_re = INLINE_PAREN_RE.get_or_init(|| Regex::new(r"\\\((.+?)\\\)").unwrap());
-    s = paren_re
-        .replace_all(&s, |caps: &regex::Captures| {
-            let inner = caps[1].trim();
-            if !looks_like_math_content(inner) {
-                return caps[0].to_string();
-            }
-            stats.normalized_math_delimiters += 1;
-            format!("${inner}$")
-        })
-        .into_owned();
-
-    // 4. Over-escaped \$ ... \$ -> $...$ ONLY when inner carries genuine math signal (never currency like `\$100`)
-    let esc_dollar_re = ESCAPED_DOLLAR_MATH_RE
-        .get_or_init(|| Regex::new(r"\\\$([^$\n]{1,120})\\\$").unwrap());
-    s = esc_dollar_re
-        .replace_all(&s, |caps: &regex::Captures| {
-            let inner = caps[1].trim();
-            let has_signal = inner.contains('\\')
-                || inner.contains('^')
-                || inner.contains('_')
-                || inner.contains('=');
-            if !has_signal || contains_cjk(inner) {
-                return caps[0].to_string();
-            }
-            stats.normalized_math_delimiters += 1;
-            format!("${inner}$")
-        })
-        .into_owned();
-
-    // 5. Stripped-backslash inline `( \LaTeX )` emitted by Gemini App / ChatGPT App
-    //    Strictly guarded: MUST contain a strong LaTeX command, no CJK, no `$`, and not preceded by `]` (links).
-    if s.contains('(') && s.contains('\\') {
-        let bare_paren_re = BARE_PAREN_LATEX_RE
-            .get_or_init(|| Regex::new(r"\(([^()$\n]{2,140})\)").unwrap());
-        let snapshot = s.clone();
-        let mut out = String::with_capacity(snapshot.len());
-        let mut last = 0usize;
-        for caps in bare_paren_re.captures_iter(&snapshot) {
-            let full = caps.get(0).unwrap();
-            let prev_byte = if full.start() > 0 {
-                Some(snapshot.as_bytes()[full.start() - 1])
-            } else {
-                None
-            };
-            let inner = caps[1].trim();
-            let is_link_target = prev_byte == Some(b']');
-            let is_escaped_open = prev_byte == Some(b'\\');
-            if !is_link_target
-                && !is_escaped_open
-                && !contains_cjk(inner)
-                && !inner.contains("http://")
-                && !inner.contains("https://")
-                && has_strong_latex_command(inner)
-            {
-                out.push_str(&snapshot[last..full.start()]);
-                stats.normalized_math_delimiters += 1;
-                out.push('$');
-                out.push_str(inner);
-                out.push('$');
-                last = full.end();
-            }
-        }
-        if last > 0 {
-            out.push_str(&snapshot[last..]);
-            s = out;
-        }
-    }
-
-    // Unescape over-escaped `\*\*bold\*\*` outside code spans/blocks (common in Notion/Word/LLM exports)
     static ESCAPED_BOLD_RE: OnceLock<Regex> = OnceLock::new();
-    let escaped_bold_re = ESCAPED_BOLD_RE.get_or_init(|| {
-        Regex::new(r"\\\*\\\*([^*\n]+?)\\\*\\\*").unwrap()
-    });
-    s = escaped_bold_re
-        .replace_all(&s, |caps: &regex::Captures| {
-            let inner = &caps[1];
-            let trimmed = inner.trim();
-            if trimmed.is_empty()
-                || trimmed.starts_with(['*', '/'])
-                || trimmed.ends_with(['*', '/'])
-                || !trimmed.chars().any(|c| c.is_alphabetic() || (0x4E00..=0x9FFF).contains(&(c as u32)))
-            {
-                return caps[0].to_string();
-            }
-            stats.repaired_cjk_bolds += 1;
-            format!("**{trimmed}**")
-        })
-        .into_owned();
+    static CJK_BOLD_RE: OnceLock<Regex> = OnceLock::new();
+    static PADDED_BOLD_RE: OnceLock<Regex> = OnceLock::new();
 
-    // CJK bold boundary normalization: strip stray inner spaces around CJK quotes/brackets
-    let cjk_bold_re = CJK_BOLD_RE.get_or_init(|| {
-        Regex::new(r"\*\*\s*([“‘（【《「『][^*\n]+?[”’）】》」』])\s*\*\*").unwrap()
-    });
-    let count = cjk_bold_re.find_iter(&s).count();
-    if count > 0 {
-        stats.repaired_cjk_bolds += count;
-        s = cjk_bold_re.replace_all(&s, "**$1**").into_owned();
+    let mut s = seg.to_string();
+
+    if has_bs {
+        // 1. Double-escaped \\[ ... \\] and \\( ... \\) from Gemini App / Qwen / Kimi / Notion
+        if s.contains(r"\\[") {
+            let dbl_display_re = DOUBLE_ESC_DISPLAY_RE.get_or_init(|| Regex::new(r"\\\\\[(.+?)\\\\\]").unwrap());
+            s = dbl_display_re
+                .replace_all(&s, |caps: &regex::Captures| {
+                    let inner = caps[1].trim();
+                    if !looks_like_math_content(inner) {
+                        return caps[0].to_string();
+                    }
+                    stats.normalized_math_delimiters += 1;
+                    format!("$${inner}$$")
+                })
+                .into_owned();
+        }
+
+        if s.contains(r"\\(") {
+            let dbl_paren_re = DOUBLE_ESC_PAREN_RE.get_or_init(|| Regex::new(r"\\\\\((.+?)\\\\\)").unwrap());
+            s = dbl_paren_re
+                .replace_all(&s, |caps: &regex::Captures| {
+                    let inner = caps[1].trim();
+                    if !looks_like_math_content(inner) {
+                        return caps[0].to_string();
+                    }
+                    stats.normalized_math_delimiters += 1;
+                    format!("${inner}$")
+                })
+                .into_owned();
+        }
+
+        // 2. Single-line embedded \[ ... \] -> $$...$$ (guarded against escaped Markdown brackets like `\[确定\]`)
+        if s.contains(r"\[") {
+            let display_re = INLINE_DISPLAY_RE.get_or_init(|| Regex::new(r"\\\[(.+?)\\\]").unwrap());
+            s = display_re
+                .replace_all(&s, |caps: &regex::Captures| {
+                    let inner = caps[1].trim();
+                    if !looks_like_math_content(inner) {
+                        return caps[0].to_string();
+                    }
+                    stats.normalized_math_delimiters += 1;
+                    format!("$${inner}$$")
+                })
+                .into_owned();
+        }
+
+        // 3. \( ... \) -> $...$ (guarded against escaped CJK parentheticals like `\(见下文\)`)
+        if s.contains(r"\(") {
+            let paren_re = INLINE_PAREN_RE.get_or_init(|| Regex::new(r"\\\((.+?)\\\)").unwrap());
+            s = paren_re
+                .replace_all(&s, |caps: &regex::Captures| {
+                    let inner = caps[1].trim();
+                    if !looks_like_math_content(inner) {
+                        return caps[0].to_string();
+                    }
+                    stats.normalized_math_delimiters += 1;
+                    format!("${inner}$")
+                })
+                .into_owned();
+        }
+
+        // 4. Over-escaped \$ ... \$ -> $...$ ONLY when inner carries genuine math signal (never currency like `\$100`)
+        if s.contains(r"\$") {
+            let esc_dollar_re = ESCAPED_DOLLAR_MATH_RE
+                .get_or_init(|| Regex::new(r"\\\$([^$\n]{1,120})\\\$").unwrap());
+            s = esc_dollar_re
+                .replace_all(&s, |caps: &regex::Captures| {
+                    let inner = caps[1].trim();
+                    let has_signal = inner.contains('\\')
+                        || inner.contains('^')
+                        || inner.contains('_')
+                        || inner.contains('=');
+                    if !has_signal || contains_cjk(inner) {
+                        return caps[0].to_string();
+                    }
+                    stats.normalized_math_delimiters += 1;
+                    format!("${inner}$")
+                })
+                .into_owned();
+        }
+
+        // 5. Stripped-backslash inline `( \LaTeX )` emitted by Gemini App / ChatGPT App
+        //    Strictly guarded: MUST contain a strong LaTeX command, no CJK, no `$`, and not preceded by `]` (links).
+        if s.contains('(') && s.contains('\\') {
+            let bare_paren_re = BARE_PAREN_LATEX_RE
+                .get_or_init(|| Regex::new(r"\(([^()$\n]{2,140})\)").unwrap());
+            let snapshot = s.clone();
+            let mut out = String::with_capacity(snapshot.len());
+            let mut last = 0usize;
+            for caps in bare_paren_re.captures_iter(&snapshot) {
+                let full = caps.get(0).unwrap();
+                let prev_byte = if full.start() > 0 {
+                    Some(snapshot.as_bytes()[full.start() - 1])
+                } else {
+                    None
+                };
+                let inner = caps[1].trim();
+                let is_link_target = prev_byte == Some(b']');
+                let is_escaped_open = prev_byte == Some(b'\\');
+                if !is_link_target
+                    && !is_escaped_open
+                    && !contains_cjk(inner)
+                    && !inner.contains("http://")
+                    && !inner.contains("https://")
+                    && has_strong_latex_command(inner)
+                {
+                    out.push_str(&snapshot[last..full.start()]);
+                    stats.normalized_math_delimiters += 1;
+                    out.push('$');
+                    out.push_str(inner);
+                    out.push('$');
+                    last = full.end();
+                }
+            }
+            if last > 0 {
+                out.push_str(&snapshot[last..]);
+                s = out;
+            }
+        }
+
+        // Unescape over-escaped `\*\*bold\*\*` outside code spans/blocks (common in Notion/Word/LLM exports)
+        if s.contains(r"\*\*") {
+            let escaped_bold_re = ESCAPED_BOLD_RE.get_or_init(|| {
+                Regex::new(r"\\\*\\\*([^*\n]+?)\\\*\\\*").unwrap()
+            });
+            s = escaped_bold_re
+                .replace_all(&s, |caps: &regex::Captures| {
+                    let inner = &caps[1];
+                    let trimmed = inner.trim();
+                    if trimmed.is_empty()
+                        || trimmed.starts_with(['*', '/'])
+                        || trimmed.ends_with(['*', '/'])
+                        || !trimmed.chars().any(|c| c.is_alphabetic() || (0x4E00..=0x9FFF).contains(&(c as u32)))
+                    {
+                        return caps[0].to_string();
+                    }
+                    stats.repaired_cjk_bolds += 1;
+                    format!("**{trimmed}**")
+                })
+                .into_owned();
+        }
     }
 
-    // General space-padded bold repair (`** 核心结论 **` / `**核心结论 **` / `** 核心结论**`)
-    // which CommonMark leaves as literal asterisks because of flanking whitespace rules.
-    static PADDED_BOLD_RE: OnceLock<Regex> = OnceLock::new();
-    let padded_bold_re = PADDED_BOLD_RE.get_or_init(|| {
-        Regex::new(r"\*\*([ \t]+[^*\n]+?|[^*\n]+?[ \t]+)\*\*").unwrap()
-    });
-    s = padded_bold_re
-        .replace_all(&s, |caps: &regex::Captures| {
-            let inner = &caps[1];
-            let trimmed = inner.trim();
-            if trimmed.is_empty()
-                || trimmed.contains('$')
-                || trimmed.contains('`')
-                || trimmed.starts_with(['*', '/'])
-                || trimmed.ends_with(['*', '/'])
-                || !trimmed
-                    .chars()
-                    .any(|c| c.is_alphabetic() || (0x4E00..=0x9FFF).contains(&(c as u32)))
-            {
-                return caps[0].to_string();
-            }
-            stats.repaired_cjk_bolds += 1;
-            format!("**{trimmed}**")
-        })
-        .into_owned();
+    if s.contains("**") {
+        // CJK bold boundary normalization: strip stray inner spaces around CJK quotes/brackets
+        let cjk_bold_re = CJK_BOLD_RE.get_or_init(|| {
+            Regex::new(r"\*\*\s*([“‘（【《「『][^*\n]+?[”’）】》」』])\s*\*\*").unwrap()
+        });
+        let count = cjk_bold_re.find_iter(&s).count();
+        if count > 0 {
+            stats.repaired_cjk_bolds += count;
+            s = cjk_bold_re.replace_all(&s, "**$1**").into_owned();
+        }
+
+        // General space-padded bold repair (`** 核心结论 **` / `**核心结论 **` / `** 核心结论**`)
+        // which CommonMark leaves as literal asterisks because of flanking whitespace rules.
+        let padded_bold_re = PADDED_BOLD_RE.get_or_init(|| {
+            Regex::new(r"\*\*([ \t]+[^*\n]+?|[^*\n]+?[ \t]+)\*\*").unwrap()
+        });
+        s = padded_bold_re
+            .replace_all(&s, |caps: &regex::Captures| {
+                let inner = &caps[1];
+                let trimmed = inner.trim();
+                if trimmed.is_empty()
+                    || trimmed.contains('$')
+                    || trimmed.contains('`')
+                    || trimmed.starts_with(['*', '/'])
+                    || trimmed.ends_with(['*', '/'])
+                    || !trimmed
+                        .chars()
+                        .any(|c| c.is_alphabetic() || (0x4E00..=0x9FFF).contains(&(c as u32)))
+                {
+                    return caps[0].to_string();
+                }
+                stats.repaired_cjk_bolds += 1;
+                format!("**{trimmed}**")
+            })
+            .into_owned();
+    }
 
     s
 }

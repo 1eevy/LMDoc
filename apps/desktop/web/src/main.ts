@@ -548,7 +548,8 @@ function resetEditorDocument(view: EditorView, pmDoc: PMNode): void {
       currentThemeBundle.spec.paper.margin_top_mm -
       currentThemeBundle.spec.paper.margin_bottom_mm
   );
-  refreshHeadingNumbering(view, extractHeadingFormats(currentThemeBundle.spec));
+  // EditorState.create() already initializes heading numbering decorations via liveFormats;
+  // dispatch only pagination refresh here to avoid a redundant full-view transaction.
   refreshPagination(view, {
     pageContentHeightPx: Math.round(printableMm * MM_TO_PX),
     headerText: currentThemeBundle.spec.header_footer.show_header
@@ -915,7 +916,7 @@ function loadDemoDocument(view: EditorView): void {
   lastRawHtml = null;
   currentMarkdownPath = null;
   currentMarkdownSource = null;
-  currentDocName = DEMO_AST.meta?.title ?? t("演示文档", "Demo Document");
+  currentDocName = DEMO_AST.meta?.title ?? t("示例文档", "Sample Document");
   currentMeta = { ...DEMO_AST.meta, theme_id: currentThemeId };
   isDirty = false;
   const pmDoc = astToProseMirrorDoc(DEMO_AST);
@@ -924,7 +925,7 @@ function loadDemoDocument(view: EditorView): void {
     const mdEl = document.getElementById("md-editor") as HTMLTextAreaElement | null;
     if (mdEl) mdEl.value = astToMarkdown(DEMO_AST);
   }
-  showToast(t("已加载演示文档", "Demo loaded"), 2000);
+  showToast(t("已加载示例文档", "Sample document loaded"), 2000);
 }
 
 function pickLocalFile(accept: string, onRead: (filename: string, text: string) => void): void {
@@ -979,11 +980,13 @@ async function applyOpenedTextFile(
     isDirty = !currentMarkdownPath;
     const pmDoc = astToProseMirrorDoc(precleanedDoc);
     resetEditorDocument(view, pmDoc);
-    const mdEl = document.getElementById("md-editor") as HTMLTextAreaElement | null;
-    if (mdEl) {
-      mdEl.value = currentMarkdownPath
-        ? (currentMarkdownSource ?? text)
-        : astToMarkdown(proseMirrorDocToAst(view.state.doc, currentMeta));
+    if (currentMode === "markdown") {
+      const mdEl = document.getElementById("md-editor") as HTMLTextAreaElement | null;
+      if (mdEl) {
+        mdEl.value = currentMarkdownPath
+          ? (currentMarkdownSource ?? text)
+          : astToMarkdown(proseMirrorDocToAst(view.state.doc, currentMeta));
+      }
     }
   } else {
     await runCleanAndApply(view, text, isHtml ? text : null, true, base, true);
@@ -1814,7 +1817,7 @@ function setupMenubar(container: HTMLElement, view: EditorView): MenubarControll
           { label: t("导出 Markdown (.md)", "Export Markdown (.md)"), run: () => void exportMarkdownFile(view) },
           { label: t("导出 HTML (.html)", "Export HTML (.html)"), run: () => void exportHtmlFile(view) },
           { divider: true },
-          { label: t("演示文档", "Demo Document"), run: () => loadDemoDocument(view) },
+          { label: t("示例文档", "Sample Document"), run: () => loadDemoDocument(view) },
           { label: t("打印", "Print"), shortcut: "⌘/Ctrl+P", run: () => void runNativePrint(view) },
         ],
       },
@@ -2618,13 +2621,17 @@ function boot(): void {
         await pendingEventOpen;
       }
       if (!openedExternal) {
-        currentDocName = DEMO_AST.meta?.title ?? t("演示文档", "Demo Document");
-        currentMeta = { ...DEMO_AST.meta, theme_id: currentThemeId };
+        currentDocName = t("未命名文档", "Untitled Document");
+        currentMeta = { title: currentDocName, theme_id: currentThemeId };
         isDirty = false;
-        resetEditorDocument(view, astToProseMirrorDoc(DEMO_AST));
+        syncDocTitle(view);
+        updateStatusBar(view);
         checkDraftRecovery(view);
       }
       revealWindow();
+      if (!openedExternal && currentMode === "wysiwyg") {
+        view.focus();
+      }
     })();
 
     // Sync custom themes asynchronously after first paint without blocking startup

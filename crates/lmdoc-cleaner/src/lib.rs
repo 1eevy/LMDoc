@@ -135,6 +135,13 @@ pub fn clean_clipboard(input: &ClipboardInput, opts: &CleanOptions) -> CleanResu
     }
 }
 
+/// Pre-compiles hot `OnceLock<Regex>` DFAs across cleaning stages on a background thread
+/// so the first `.md` import or clipboard paste has zero cold-start regex compilation latency.
+pub fn warm_up() {
+    let sample = "## 1.1 **“标题”**【1†source】\n\n公式 \\(E=mc^2\\) 与 ** 重点 **。\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n";
+    let _ = clean_markdown(sample, &CleanOptions::default());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -3,6 +3,32 @@ import type { Node as PMNode } from "prosemirror-model";
 import type { EditorView, NodeView } from "prosemirror-view";
 import { t } from "../i18n";
 
+const MAX_KATEX_HTML_CACHE = 512;
+const katexHtmlCache = new Map<string, string>();
+
+function renderLatexToCachedHtml(rawLatex: string, displayMode: boolean): string | null {
+  const key = `${displayMode ? "D" : "I"}:${rawLatex}`;
+  const cached = katexHtmlCache.get(key);
+  if (cached !== undefined) {
+    // Refresh LRU recency
+    katexHtmlCache.delete(key);
+    katexHtmlCache.set(key, cached);
+    return cached;
+  }
+  const latex = sanitizeMathForKatex(rawLatex);
+  try {
+    const html = katex.renderToString(latex || "\\square", getKatexRenderOptions(displayMode));
+    if (katexHtmlCache.size >= MAX_KATEX_HTML_CACHE) {
+      const oldestKey = katexHtmlCache.keys().next().value;
+      if (oldestKey !== undefined) katexHtmlCache.delete(oldestKey);
+    }
+    katexHtmlCache.set(key, html);
+    return html;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Interactive KaTeX NodeView for both `math_inline` and `math_block`.
  *
@@ -37,11 +63,12 @@ export class MathNodeView implements NodeView {
   }
 
   private renderMath(): void {
-    const latex = sanitizeMathForKatex(String(this.node.attrs.latex ?? ""));
-    try {
-      katex.render(latex || "\\square", this.dom, getKatexRenderOptions(this.isDisplay));
-    } catch {
-      this.dom.textContent = latex;
+    const raw = String(this.node.attrs.latex ?? "");
+    const html = renderLatexToCachedHtml(raw, this.isDisplay);
+    if (html !== null) {
+      this.dom.innerHTML = html;
+    } else {
+      this.dom.textContent = sanitizeMathForKatex(raw);
     }
   }
 
@@ -66,8 +93,11 @@ export class MathNodeView implements NodeView {
 
   update(node: PMNode): boolean {
     if (node.type !== this.node.type) return false;
+    const unchanged = node.attrs.latex === this.node.attrs.latex;
     this.node = node;
-    this.renderMath();
+    if (!unchanged) {
+      this.renderMath();
+    }
     return true;
   }
 
