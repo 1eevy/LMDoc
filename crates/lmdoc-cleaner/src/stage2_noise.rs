@@ -417,14 +417,23 @@ fn normalize_emoji_bullet_line(line: &str) -> String {
 
     const EMOJI_PREFIXES: &[&str] = &[
         "✅ ", "☑️ ", "✔️ ", "🔹 ", "🔸 ", "📌 ", "👉 ", "✨ ", "⚡ ", "💡 ", "🔥 ", "🎯 ",
-        "• ", "▪ ", "▫ ", "◦ ", "● ", "○ ", "■ ", "□ ", "▶ ", "▸ ", "► ", "➤ ", "➢ ", "➜ ",
+        "• ", "•\t", "· ", "·\t", "▪ ", "▪\t", "▫ ", "▫\t", "◦ ", "◦\t", "● ", "●\t",
+        "○ ", "○\t", "■ ", "□ ", "▶ ", "▸ ", "► ", "➤ ", "➢ ", "➜ ",
     ];
 
     for prefix in EMOJI_PREFIXES {
         if let Some(rest) = trimmed_start.strip_prefix(prefix) {
-            return format!("{indent}- {rest}");
+            return format!("{indent}- {}", rest.trim_start());
         }
     }
+
+    // Fullwidth-paren ordered bullets from Chinese mobile LLM apps: `1）内容` -> `1. 内容`
+    static FULLWIDTH_OL_RE: OnceLock<Regex> = OnceLock::new();
+    let fw_ol = FULLWIDTH_OL_RE.get_or_init(|| Regex::new(r"^([1-9]\d?)）\s*(\S.*)$").unwrap());
+    if let Some(caps) = fw_ol.captures(trimmed_start) {
+        return format!("{indent}{}. {}", &caps[1], &caps[2]);
+    }
+
     line.to_string()
 }
 
@@ -662,5 +671,16 @@ Regenerate response";
         assert!(!out.contains("Regenerate response"));
         assert!(out.contains("- 第一项结论与。"));
         assert!(out.contains("- 第二项结论。"));
+    }
+
+    #[test]
+    fn normalizes_mobile_app_tab_bullets_and_fullwidth_ordered_markers() {
+        let raw = "•\t第一点说明\n· 第二点说明\n1）步骤一\n2）步骤二";
+        let mut stats = CleanStats::default();
+        let out = purify_noise(raw, &CleanOptions::default(), &mut stats);
+        assert!(out.contains("- 第一点说明"), "got: {out}");
+        assert!(out.contains("- 第二点说明"), "got: {out}");
+        assert!(out.contains("1. 步骤一"), "got: {out}");
+        assert!(out.contains("2. 步骤二"), "got: {out}");
     }
 }

@@ -73,9 +73,17 @@ fn has_rendered_math_dom(html: &str) -> bool {
         || lower.contains("application/x-tex")
         || lower.contains("math/tex")
         || lower.contains("<mjx-container")
+        || lower.contains("<math-inline")
+        || lower.contains("<math-block")
+        || lower.contains("<ms-katex")
+        || lower.contains("<math ")
+        || lower.contains("<math>")
+        || lower.contains("ql-formula")
         || lower.contains("data-math=")
         || lower.contains("data-latex=")
         || lower.contains("data-formula=")
+        || lower.contains("data-tex=")
+        || lower.contains("data-custom-copy-text=")
 }
 
 /// Heuristic detector distinguishing LLM Copy-Button Markdown from drag-selected plain text.
@@ -171,6 +179,10 @@ fn has_rich_semantic_html(html: &str) -> bool {
         || lower.contains("<ul")
         || lower.contains("<blockquote")
         || lower.contains("<a ")
+        || lower.contains("font-weight: 700")
+        || lower.contains("font-weight:700")
+        || lower.contains("font-weight: bold")
+        || lower.contains("font-weight:bold")
 }
 
 fn html_to_clean_markdown(html: &str, stats: &mut CleanStats) -> String {
@@ -223,12 +235,14 @@ fn html_to_clean_markdown(html: &str, stats: &mut CleanStats) -> String {
         })
         .into_owned();
 
-    // 3. Replace Gemini / Doubao / Qwen / Zhihu `data-math`, `data-latex`, `data-formula`
-    //    containers using balanced tag scanning so nested children leave zero DOM garbage.
-    for attr in ["data-math", "data-latex", "data-formula"] {
-        s = replace_balanced_math_attr(&s, "div", attr, true, stats, &mut saved_math_blocks);
-        s = replace_balanced_math_attr(&s, "span", attr, false, stats, &mut saved_math_blocks);
-    }
+    // 3. Replace Gemini App/Web / AI Studio / Doubao / Qwen / Zhihu / Feishu / Quill
+    //    math containers (`data-math`, `data-latex`, `data-formula`, `data-tex`,
+    //    `data-custom-copy-text`, `<math-inline>`, `<math-block>`, `<ms-katex>`, `.ql-formula`).
+    s = replace_balanced_math_attr_any_tag(&s, stats, &mut saved_math_blocks);
+
+    // 3b. Recover standalone `<math ...>...</math>` (e.g. Gemini App / iOS-macOS Handoff / Safari
+    //     MathML without KaTeX wrapper, or where `<annotation>` was stripped by OS pasteboard).
+    s = replace_standalone_mathml(&s, stats, &mut saved_math_blocks);
 
     // 4. Strip web UI chrome (<button>, <svg>, <style>, <nav>, <aside>, <footer>, <header>, <form>, non-math <script>)
     let ui_chrome = UI_CHROME_RE.get_or_init(|| {
@@ -290,21 +304,36 @@ fn html_to_clean_markdown(html: &str, stats: &mut CleanStats) -> String {
         .into_owned();
 
     // 7. Convert semantic HTML blocks & inline marks to Markdown
+    static HEADING_NL_RE: OnceLock<Regex> = OnceLock::new();
+    let heading_nl = HEADING_NL_RE.get_or_init(|| Regex::new(r"\s*[\r\n]+\s*").unwrap());
     let tag_h = TAG_H_RE.get_or_init(|| Regex::new(r"(?is)<h([1-6])[^>]*>(.*?)</h[1-6]>").unwrap());
     s = tag_h
         .replace_all(&s, |caps: &regex::Captures| {
             let lvl: usize = caps[1].parse::<usize>().unwrap_or(1).min(4);
-            format!("\n{} {}\n", "#".repeat(lvl), caps[2].trim())
+            let collapsed = heading_nl.replace_all(caps[2].trim(), " ");
+            format!("\n{} {}\n", "#".repeat(lvl), collapsed.trim())
         })
         .into_owned();
 
+    static BQ_BREAK_RE: OnceLock<Regex> = OnceLock::new();
+    let bq_break = BQ_BREAK_RE
+        .get_or_init(|| Regex::new(r"(?i)(?:<br\s*/?>|</(?:p|div)>\s*(?:<p\b[^>]*>|<div\b[^>]*>)?)").unwrap());
     let tag_blockquote = BLOCKQUOTE_RE
         .get_or_init(|| Regex::new(r"(?is)<blockquote\b[^>]*>(.*?)</blockquote>").unwrap());
     s = tag_blockquote
         .replace_all(&s, |caps: &regex::Captures| {
-            let inner = caps[1].trim();
-            let quoted: Vec<String> = inner.lines().map(|l| format!("> {}", l.trim())).collect();
-            format!("\n{}\n", quoted.join("\n"))
+            let normalized = bq_break.replace_all(caps[1].trim(), "\n");
+            let quoted: Vec<String> = normalized
+                .lines()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .map(|l| format!("> {l}"))
+                .collect();
+            if quoted.is_empty() {
+                String::new()
+            } else {
+                format!("\n{}\n", quoted.join("\n"))
+            }
         })
         .into_owned();
 
@@ -373,9 +402,34 @@ fn html_to_clean_markdown(html: &str, stats: &mut CleanStats) -> String {
         .get_or_init(|| Regex::new(r"(?is)<(?:strong|b)\b[^>]*>(.*?)</(?:strong|b)>").unwrap());
     s = tag_strong.replace_all(&s, "**$1**").into_owned();
 
+    // Native apps / Apple NSAttributedString / Google Docs / Gemini WebView inline-style bold & italic
+    static STYLE_BOLD_SPAN_RE: OnceLock<Regex> = OnceLock::new();
+    let style_bold = STYLE_BOLD_SPAN_RE.get_or_init(|| {
+        Regex::new(r#"(?is)<span\b[^>]*style=["'][^"']*font-weight\s*:\s*(?:bold|[6-9]00)[^"']*["'][^>]*>([^<]+)</span>"#)
+            .unwrap()
+    });
+    s = style_bold
+        .replace_all(&s, |caps: &regex::Captures| {
+            let txt = caps[1].trim();
+            if txt.is_empty() { caps[1].to_string() } else { format!("**{txt}**") }
+        })
+        .into_owned();
+
     let tag_em =
         TAG_EM_RE.get_or_init(|| Regex::new(r"(?is)<(?:em|i)\b[^>]*>(.*?)</(?:em|i)>").unwrap());
     s = tag_em.replace_all(&s, "*$1*").into_owned();
+
+    static STYLE_ITALIC_SPAN_RE: OnceLock<Regex> = OnceLock::new();
+    let style_italic = STYLE_ITALIC_SPAN_RE.get_or_init(|| {
+        Regex::new(r#"(?is)<span\b[^>]*style=["'][^"']*font-style\s*:\s*italic[^"']*["'][^>]*>([^<]+)</span>"#)
+            .unwrap()
+    });
+    s = style_italic
+        .replace_all(&s, |caps: &regex::Captures| {
+            let txt = caps[1].trim();
+            if txt.is_empty() { caps[1].to_string() } else { format!("*{txt}*") }
+        })
+        .into_owned();
 
     let tag_del = TAG_DEL_RE
         .get_or_init(|| Regex::new(r"(?is)<(?:del|s|strike)\b[^>]*>(.*?)</(?:del|s|strike)>").unwrap());
@@ -468,15 +522,15 @@ fn html_to_clean_markdown(html: &str, stats: &mut CleanStats) -> String {
         .replace("__LMDOC_U_O__", "<u>")
         .replace("__LMDOC_U_C__", "</u>");
 
-    // Restore protected math blocks, code blocks & HTML tables
+    // Restore HTML tables FIRST so any math/code placeholders inside <td>/<th> get expanded next
+    for (idx, tbl) in saved_tables.into_iter().enumerate() {
+        s = s.replace(&format!("__LMDOC_HTML_TABLE_{idx}__"), &tbl);
+    }
     for (idx, math) in saved_math_blocks.into_iter().enumerate() {
         s = s.replace(&format!("__LMDOC_MATH_BLOCK_{idx}__"), &math);
     }
     for (idx, code) in saved_code_blocks.into_iter().enumerate() {
         s = s.replace(&format!("__LMDOC_CODE_BLOCK_{idx}__"), &code);
-    }
-    for (idx, tbl) in saved_tables.into_iter().enumerate() {
-        s = s.replace(&format!("__LMDOC_HTML_TABLE_{idx}__"), &tbl);
     }
 
     s
@@ -626,9 +680,12 @@ fn replace_katex_with_tag(
 
         if let Some(tag_end) = find_balanced_tag_end(&html_lower, tag, open_end) {
             let block = &html[start..tag_end];
-            if let Some(cap) = ann_re.captures(block) {
+            let extracted = ann_re
+                .captures(block)
+                .map(|cap| decode_html_entities(cap[1].trim()))
+                .or_else(|| extract_mathml_fallback_from_block(block));
+            if let Some(tex) = extracted.filter(|t| !t.trim().is_empty()) {
                 out.push_str(&html[cursor..start]);
-                let tex = decode_html_entities(cap[1].trim());
                 stats.extracted_katex_nodes += 1;
                 let rendered = if is_display {
                     format!("\n$$\n{tex}\n$$\n")
@@ -703,52 +760,40 @@ fn replace_balanced_mjx_containers(
     out
 }
 
-fn math_attr_regex(tag: &str, attr: &str) -> &'static Regex {
-    static DIV_MATH: OnceLock<Regex> = OnceLock::new();
-    static SPAN_MATH: OnceLock<Regex> = OnceLock::new();
-    static DIV_LATEX: OnceLock<Regex> = OnceLock::new();
-    static SPAN_LATEX: OnceLock<Regex> = OnceLock::new();
-    static DIV_FORMULA: OnceLock<Regex> = OnceLock::new();
-    static SPAN_FORMULA: OnceLock<Regex> = OnceLock::new();
+/// Scans for any HTML element (including custom elements `<math-inline>`, `<math-block>`,
+/// `<ms-katex>`, `<div>`, `<span>`, `<p>`) carrying `data-math`, `data-latex`, `data-formula`,
+/// `data-tex`, `data-custom-copy-text`, or Quill `.ql-formula[data-value]`.
+fn replace_balanced_math_attr_any_tag(
+    html: &str,
+    stats: &mut CleanStats,
+    saved_math: &mut Vec<String>,
+) -> String {
+    static GENERIC_MATH_ATTR_RE: OnceLock<Regex> = OnceLock::new();
+    static QUILL_FORMULA_RE: OnceLock<Regex> = OnceLock::new();
+    let attr_re = GENERIC_MATH_ATTR_RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)<([a-z][a-z0-9-]*)\b([^>]*?\b(?:data-math|data-latex|data-formula|data-tex|data-custom-copy-text)\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*)>"#,
+        )
+        .unwrap()
+    });
+    let quill_re = QUILL_FORMULA_RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)<([a-z][a-z0-9-]*)\b([^>]*?\bclass=["'][^"']*ql-formula[^"']*["'][^>]*?\bdata-value\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*)>"#,
+        )
+        .unwrap()
+    });
 
-    match (tag, attr) {
-        ("div", "data-math") => DIV_MATH.get_or_init(|| {
-            Regex::new(r#"(?i)<div\b[^>]*data-math=(?:"([^"]+)"|'([^']+)')[^>]*>"#).unwrap()
-        }),
-        ("span", "data-math") => SPAN_MATH.get_or_init(|| {
-            Regex::new(r#"(?i)<span\b[^>]*data-math=(?:"([^"]+)"|'([^']+)')[^>]*>"#).unwrap()
-        }),
-        ("div", "data-latex") => DIV_LATEX.get_or_init(|| {
-            Regex::new(r#"(?i)<div\b[^>]*data-latex=(?:"([^"]+)"|'([^']+)')[^>]*>"#).unwrap()
-        }),
-        ("span", "data-latex") => SPAN_LATEX.get_or_init(|| {
-            Regex::new(r#"(?i)<span\b[^>]*data-latex=(?:"([^"]+)"|'([^']+)')[^>]*>"#).unwrap()
-        }),
-        ("div", "data-formula") => DIV_FORMULA.get_or_init(|| {
-            Regex::new(r#"(?i)<div\b[^>]*data-formula=(?:"([^"]+)"|'([^']+)')[^>]*>"#).unwrap()
-        }),
-        _ => SPAN_FORMULA.get_or_init(|| {
-            Regex::new(r#"(?i)<span\b[^>]*data-formula=(?:"([^"]+)"|'([^']+)')[^>]*>"#).unwrap()
-        }),
-    }
+    let pass1 = replace_math_attr_with_regex(html, attr_re, stats, saved_math);
+    replace_math_attr_with_regex(&pass1, quill_re, stats, saved_math)
 }
 
-/// Scans for `<{tag} ... {attr}="...">...</{tag}>` with balanced nesting so nested
-/// `<div>` or `<span>` children inside Gemini/Doubao/Qwen math containers are cleanly consumed.
-fn replace_balanced_math_attr(
+fn replace_math_attr_with_regex(
     html: &str,
-    tag: &str,
-    attr: &str,
-    is_block: bool,
+    open_re: &Regex,
     stats: &mut CleanStats,
     saved_math: &mut Vec<String>,
 ) -> String {
     let html_lower = html.to_ascii_lowercase();
-    if !html_lower.contains(attr) {
-        return html.to_string();
-    }
-    let open_re = math_attr_regex(tag, attr);
-
     let mut out = String::with_capacity(html.len());
     let mut cursor = 0usize;
 
@@ -756,10 +801,35 @@ fn replace_balanced_math_attr(
         let full = caps.get(0).unwrap();
         let start = cursor + full.start();
         let open_end = cursor + full.end();
-        let raw_tex = caps.get(1).or_else(|| caps.get(2)).map(|m| m.as_str()).unwrap_or("");
-        let tex = decode_html_entities(raw_tex.trim());
+        let tag = caps[1].to_ascii_lowercase();
+        let attrs_lower = caps[2].to_ascii_lowercase();
+        let raw_tex = caps.get(3).or_else(|| caps.get(4)).map(|m| m.as_str()).unwrap_or("");
+        let mut tex = decode_html_entities(raw_tex.trim());
+        let mut force_block = false;
+        if tex.starts_with("$$") && tex.ends_with("$$") && tex.len() > 4 {
+            tex = tex[2..tex.len() - 2].trim().to_string();
+            force_block = true;
+        } else if tex.starts_with('$') && tex.ends_with('$') && tex.len() > 2 && !tex.starts_with("$$") {
+            tex = tex[1..tex.len() - 1].trim().to_string();
+        }
+        if tex.is_empty() {
+            out.push_str(&html[cursor..open_end]);
+            cursor = open_end;
+            continue;
+        }
 
-        if let Some(end) = find_balanced_tag_end(&html_lower, tag, open_end) {
+        let is_block = force_block
+            || matches!(tag.as_str(), "div" | "p" | "math-block" | "section")
+            || attrs_lower.contains("display")
+            || attrs_lower.contains("math-block");
+        let is_self_closing = full.as_str().trim_end().ends_with("/>");
+        let end_opt = if is_self_closing {
+            Some(open_end)
+        } else {
+            find_balanced_tag_end(&html_lower, &tag, open_end)
+        };
+
+        if let Some(end) = end_opt {
             out.push_str(&html[cursor..start]);
             stats.extracted_katex_nodes += 1;
             let rendered = if is_block {
@@ -778,6 +848,271 @@ fn replace_balanced_math_attr(
     }
 
     out.push_str(&html[cursor..]);
+    out
+}
+
+/// Recovers standalone `<math ...>...</math>` elements (e.g. Gemini App, Apple WebView,
+/// Safari/iOS Handoff) via `<annotation>`, `alttext`, or compact MathML-to-LaTeX conversion.
+fn replace_standalone_mathml(
+    html: &str,
+    stats: &mut CleanStats,
+    saved_math: &mut Vec<String>,
+) -> String {
+    let html_lower = html.to_ascii_lowercase();
+    if !html_lower.contains("<math") {
+        return html.to_string();
+    }
+    static OPEN_MATH_RE: OnceLock<Regex> = OnceLock::new();
+    static ANN_RE: OnceLock<Regex> = OnceLock::new();
+    static ALTTEXT_RE: OnceLock<Regex> = OnceLock::new();
+    let open_re = OPEN_MATH_RE.get_or_init(|| Regex::new(r"(?i)<math\b[^>]*>").unwrap());
+    let ann_re = ANN_RE.get_or_init(|| {
+        Regex::new(r#"(?is)<annotation[^>]*encoding=["'](?:application/x-tex|math/tex)["'][^>]*>(.*?)</annotation>"#)
+            .unwrap()
+    });
+    let alt_re = ALTTEXT_RE.get_or_init(|| {
+        Regex::new(r#"(?i)\balttext\s*=\s*(?:"([^"]+)"|'([^']+)')"#).unwrap()
+    });
+
+    let mut out = String::with_capacity(html.len());
+    let mut cursor = 0usize;
+    while let Some(m) = open_re.find(&html[cursor..]) {
+        let start = cursor + m.start();
+        let open_end = cursor + m.end();
+        let open_tag = &html[start..open_end];
+        let open_lower = &html_lower[start..open_end];
+        let is_display = open_lower.contains("display=\"block\"")
+            || open_lower.contains("display='block'");
+
+        if let Some(end) = find_balanced_tag_end(&html_lower, "math", open_end) {
+            let block = &html[start..end];
+            let tex = ann_re
+                .captures(block)
+                .map(|c| decode_html_entities(c[1].trim()))
+                .or_else(|| {
+                    alt_re
+                        .captures(open_tag)
+                        .and_then(|c| c.get(1).or_else(|| c.get(2)))
+                        .map(|v| decode_html_entities(v.as_str().trim()))
+                })
+                .or_else(|| {
+                    let inner = &html[open_end..end - 7];
+                    let converted = mathml_to_latex(inner).trim().to_string();
+                    if converted.is_empty() { None } else { Some(converted) }
+                });
+            if let Some(tex) = tex.filter(|t| !t.trim().is_empty()) {
+                out.push_str(&html[cursor..start]);
+                stats.extracted_katex_nodes += 1;
+                let rendered = if is_display {
+                    format!("\n$$\n{tex}\n$$\n")
+                } else {
+                    format!("${tex}$")
+                };
+                let idx = saved_math.len();
+                saved_math.push(rendered);
+                out.push_str(&format!("__LMDOC_MATH_BLOCK_{idx}__"));
+                cursor = end;
+                continue;
+            }
+        }
+        out.push_str(&html[cursor..open_end]);
+        cursor = open_end;
+    }
+    out.push_str(&html[cursor..]);
+    out
+}
+
+fn extract_mathml_fallback_from_block(block: &str) -> Option<String> {
+    let lower = block.to_ascii_lowercase();
+    static OPEN_MATH_RE: OnceLock<Regex> = OnceLock::new();
+    let open_re = OPEN_MATH_RE.get_or_init(|| Regex::new(r"(?i)<math\b[^>]*>").unwrap());
+    let m = open_re.find(block)?;
+    let end = find_balanced_tag_end(&lower, "math", m.end())?;
+    let inner = &block[m.end()..end - 7];
+    let tex = mathml_to_latex(inner).trim().to_string();
+    if tex.is_empty() { None } else { Some(tex) }
+}
+
+/// Compact MathML-to-LaTeX converter for pasteboards that strip `<annotation encoding="application/x-tex">`.
+fn mathml_to_latex(mml: &str) -> String {
+    let nodes = parse_mathml_children(mml);
+    nodes.into_iter().map(|n| render_mathml_node(&n)).collect::<Vec<_>>().join("")
+}
+
+#[derive(Debug)]
+enum MmlNode {
+    Text(String),
+    Elem(String, Vec<MmlNode>),
+}
+
+fn parse_mathml_children(src: &str) -> Vec<MmlNode> {
+    static TAG_OPEN_RE: OnceLock<Regex> = OnceLock::new();
+    let open_re = TAG_OPEN_RE.get_or_init(|| Regex::new(r"(?i)<([a-z][a-z0-9:-]*)\b[^>]*>").unwrap());
+    let lower = src.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+
+    while cursor < src.len() {
+        let Some(caps) = open_re.captures(&src[cursor..]) else {
+            let txt = decode_html_entities(&src[cursor..]);
+            if !txt.trim().is_empty() {
+                out.push(MmlNode::Text(txt));
+            }
+            break;
+        };
+        let full = caps.get(0).unwrap();
+        let start = cursor + full.start();
+        let open_end = cursor + full.end();
+        if start > cursor {
+            let txt = decode_html_entities(&src[cursor..start]);
+            if !txt.trim().is_empty() {
+                out.push(MmlNode::Text(txt));
+            }
+        }
+        let raw_tag = caps[1].to_ascii_lowercase();
+        let tag = raw_tag.rsplit(':').next().unwrap_or(&raw_tag).to_string();
+        if full.as_str().trim_end().ends_with("/>") {
+            cursor = open_end;
+            continue;
+        }
+        if let Some(end) = find_balanced_tag_end(&lower, &raw_tag, open_end) {
+            let close_len = raw_tag.len() + 3;
+            let inner = &src[open_end..end.saturating_sub(close_len)];
+            if !matches!(tag.as_str(), "annotation" | "annotation-xml") {
+                out.push(MmlNode::Elem(tag, parse_mathml_children(inner)));
+            }
+            cursor = end;
+        } else {
+            cursor = open_end;
+        }
+    }
+    out
+}
+
+fn render_mathml_node(node: &MmlNode) -> String {
+    match node {
+        MmlNode::Text(t) => map_mathml_symbols(t.trim()),
+        MmlNode::Elem(tag, children) => {
+            let render_child = |idx: usize| -> String {
+                children.get(idx).map(render_mathml_node).unwrap_or_default()
+            };
+            match tag.as_str() {
+                "mi" | "mn" | "mo" => children.iter().map(render_mathml_node).collect(),
+                "mtext" => {
+                    let raw: String = children
+                        .iter()
+                        .map(|c| match c {
+                            MmlNode::Text(t) => t.clone(),
+                            _ => render_mathml_node(c),
+                        })
+                        .collect();
+                    let t = raw.trim();
+                    if t.is_empty() { String::new() } else { format!(r"\text{{{t}}}") }
+                }
+                "mfrac" => format!(r"\frac{{{}}}{{{}}}", render_child(0), render_child(1)),
+                "msqrt" => {
+                    let body: String = children.iter().map(render_mathml_node).collect();
+                    format!(r"\sqrt{{{body}}}")
+                }
+                "mroot" => format!(r"\sqrt[{}]{{{}}}", render_child(1), render_child(0)),
+                "msup" => format!("{{{}}}^{{{}}}", render_child(0), render_child(1)),
+                "msub" => format!("{{{}}}_{{{}}}", render_child(0), render_child(1)),
+                "msubsup" => format!("{{{}}}_{{{}}}^{{{}}}", render_child(0), render_child(1), render_child(2)),
+                "mover" => {
+                    let base = render_child(0);
+                    let accent = render_child(1);
+                    match accent.as_str() {
+                        "^" | "\u{02C6}" => format!(r"\hat{{{base}}}"),
+                        "~" | "\u{02DC}" => format!(r"\tilde{{{base}}}"),
+                        "\u{20D7}" | r"\to" | "→" => format!(r"\vec{{{base}}}"),
+                        "¯" | "−" | "-" => format!(r"\bar{{{base}}}"),
+                        _ => format!(r"\overset{{{accent}}}{{{base}}}"),
+                    }
+                }
+                "munder" => format!("{{{}}}_{{{}}}", render_child(0), render_child(1)),
+                "munderover" => format!("{{{}}}_{{{}}}^{{{}}}", render_child(0), render_child(1), render_child(2)),
+                "mtable" => {
+                    let rows: Vec<String> = children
+                        .iter()
+                        .filter_map(|c| match c {
+                            MmlNode::Elem(t, tds) if t == "mtr" => {
+                                let cols: Vec<String> = tds.iter().map(render_mathml_node).collect();
+                                Some(cols.join(" & "))
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    format!(r"\begin{{matrix}} {} \end{{matrix}}", rows.join(r" \\ "))
+                }
+                "mspace" => " ".to_string(),
+                _ => children.iter().map(render_mathml_node).collect(),
+            }
+        }
+    }
+}
+
+fn map_mathml_symbols(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '∑' => out.push_str(r"\sum "),
+            '∏' => out.push_str(r"\prod "),
+            '∫' => out.push_str(r"\int "),
+            '∂' => out.push_str(r"\partial "),
+            '∇' => out.push_str(r"\nabla "),
+            '∞' => out.push_str(r"\infty "),
+            '≤' => out.push_str(r" \le "),
+            '≥' => out.push_str(r" \ge "),
+            '≠' => out.push_str(r" \ne "),
+            '≈' => out.push_str(r" \approx "),
+            '×' => out.push_str(r" \times "),
+            '·' | '⋅' => out.push_str(r" \cdot "),
+            '±' => out.push_str(r" \pm "),
+            '→' => out.push_str(r" \to "),
+            '⇒' => out.push_str(r" \Rightarrow "),
+            '⇔' => out.push_str(r" \Leftrightarrow "),
+            '∈' => out.push_str(r" \in "),
+            '∉' => out.push_str(r" \notin "),
+            '⊂' => out.push_str(r" \subset "),
+            '⊆' => out.push_str(r" \subseteq "),
+            '∪' => out.push_str(r" \cup "),
+            '∩' => out.push_str(r" \cap "),
+            '∀' => out.push_str(r"\forall "),
+            '∃' => out.push_str(r"\exists "),
+            '−' => out.push('-'),
+            'α' => out.push_str(r"\alpha "),
+            'β' => out.push_str(r"\beta "),
+            'γ' => out.push_str(r"\gamma "),
+            'δ' => out.push_str(r"\delta "),
+            'ε' | 'ϵ' => out.push_str(r"\epsilon "),
+            'ζ' => out.push_str(r"\zeta "),
+            'η' => out.push_str(r"\eta "),
+            'θ' => out.push_str(r"\theta "),
+            'λ' => out.push_str(r"\lambda "),
+            'μ' => out.push_str(r"\mu "),
+            'ν' => out.push_str(r"\nu "),
+            'ξ' => out.push_str(r"\xi "),
+            'π' => out.push_str(r"\pi "),
+            'ρ' => out.push_str(r"\rho "),
+            'σ' => out.push_str(r"\sigma "),
+            'τ' => out.push_str(r"\tau "),
+            'φ' | 'ϕ' => out.push_str(r"\phi "),
+            'χ' => out.push_str(r"\chi "),
+            'ψ' => out.push_str(r"\psi "),
+            'ω' => out.push_str(r"\omega "),
+            'Γ' => out.push_str(r"\Gamma "),
+            'Δ' => out.push_str(r"\Delta "),
+            'Θ' => out.push_str(r"\Theta "),
+            'Λ' => out.push_str(r"\Lambda "),
+            'Ξ' => out.push_str(r"\Xi "),
+            'Π' => out.push_str(r"\Pi "),
+            'Σ' => out.push_str(r"\Sigma "),
+            'Φ' => out.push_str(r"\Phi "),
+            'Ψ' => out.push_str(r"\Psi "),
+            'Ω' => out.push_str(r"\Omega "),
+            _ => out.push(ch),
+        }
+    }
     out
 }
 
@@ -1013,5 +1348,30 @@ x = 1 + 2</code></pre>"#;
         assert!(!out.contains("相关推荐广告"), "aside should be stripped: {out}");
         assert!(!out.contains("版权所有"), "footer should be stripped: {out}");
         assert!(!out.contains("首页 / 专栏"), "header/nav should be stripped: {out}");
+    }
+
+    #[test]
+    fn gemini_app_custom_math_tags_mathml_fallback_and_table_math_restore_cleanly() {
+        let html = r#"
+            <h2>实验结论
+            与推导</h2>
+            <p><span style="font-weight: 700">重要提示</span>：行内 <math-inline data-math="E = mc^2">E=mc2</math-inline> 与独立 MathML <math><mfrac><mi>a</mi><mi>b</mi></mfrac><mo>+</mo><msqrt><mi>x</mi></msqrt></math>。</p>
+            <math-block data-math="\int_0^1 x^2 dx">integral</math-block>
+            <table><tr><th>项</th><th>公式</th></tr><tr><td>能量</td><td><span class="katex"><annotation encoding="application/x-tex">\alpha + \beta</annotation></span></td></tr></table>
+            <blockquote><p>第一段引用</p><p>第二段引用</p></blockquote>
+        "#;
+        let plain = "实验结论\n与推导\n重要提示：行内 E=mc2 与独立 MathML a/b+x。\nintegral\n项 公式\n能量 a+b\n第一段引用\n第二段引用";
+        let input = ClipboardInput::from_clipboard(plain, Some(html.to_string()));
+        let mut stats = CleanStats::default();
+        let out = extract_clipboard(&input, &mut stats);
+        assert!(stats.used_html_track);
+        assert!(out.contains("## 实验结论 与推导"), "got: {out}");
+        assert!(out.contains("**重要提示**"), "got: {out}");
+        assert!(out.contains("$E = mc^2$"), "got: {out}");
+        assert!(out.contains(r"$\frac{a}{b}+\sqrt{x}$"), "got: {out}");
+        assert!(out.contains(r"\int_0^1 x^2 dx"), "got: {out}");
+        assert!(out.contains(r"$\alpha + \beta$"), "table math must be restored: {out}");
+        assert!(!out.contains("__LMDOC_MATH_BLOCK_"), "must not leak math placeholder: {out}");
+        assert!(out.contains("> 第一段引用\n> 第二段引用"), "got: {out}");
     }
 }

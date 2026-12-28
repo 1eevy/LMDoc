@@ -15,11 +15,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tauri::Manager;
 
+type PreloadHandle = std::thread::JoinHandle<Result<OpenTextResponse, String>>;
+
 static MAIN_WINDOW_SHOWN: AtomicBool = AtomicBool::new(false);
 static FRONTEND_READY: AtomicBool = AtomicBool::new(false);
-static PENDING_OPEN_FILES: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
+static PENDING_OPEN_FILES: OnceLock<Mutex<Vec<PreloadHandle>>> = OnceLock::new();
 
-fn pending_open_files() -> &'static Mutex<Vec<PathBuf>> {
+fn pending_open_files() -> &'static Mutex<Vec<PreloadHandle>> {
     PENDING_OPEN_FILES.get_or_init(|| Mutex::new(Vec::new()))
 }
 
@@ -80,6 +82,8 @@ struct OpenTextResponse {
     path: Option<String>,
     filename: Option<String>,
     content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    document: Option<Document>,
 }
 
 fn default_export_dir() -> PathBuf {
@@ -1369,12 +1373,35 @@ fn read_open_text_response(path: PathBuf) -> Result<OpenTextResponse, String> {
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "未命名.md".to_string());
+    let lower_name = filename.to_ascii_lowercase();
+    let is_project_json = (lower_name.ends_with(".lmdoc.json")
+        || lower_name.ends_with(".lmdoc")
+        || lower_name.ends_with(".json"))
+        && content.trim_start().starts_with('{');
+    let document = if is_project_json {
+        None
+    } else {
+        let is_html = lower_name.ends_with(".html") || lower_name.ends_with(".htm");
+        let input = ClipboardInput::from_clipboard(
+            content.clone(),
+            if is_html { Some(content.clone()) } else { None },
+        );
+        Some(clean_clipboard(&input, &CleanOptions::default()).document)
+    };
     Ok(OpenTextResponse {
         cancelled: false,
         path: Some(clean_path.display().to_string()),
         filename: Some(filename),
         content: Some(content),
+        document,
     })
+}
+
+fn enqueue_preloaded_open_file(path: PathBuf) {
+    let handle = std::thread::spawn(move || read_open_text_response(path));
+    if let Ok(mut queue) = pending_open_files().lock() {
+        queue.push(handle);
+    }
 }
 
 fn resolve_cli_file_arg(raw: &std::ffi::OsStr) -> Option<PathBuf> {
@@ -1401,15 +1428,12 @@ fn resolve_cli_file_arg(raw: &std::ffi::OsStr) -> Option<PathBuf> {
 }
 
 fn collect_cli_open_files() {
-    let mut paths: Vec<PathBuf> = std::env::args_os()
+    let paths: Vec<PathBuf> = std::env::args_os()
         .skip(1)
         .filter_map(|arg| resolve_cli_file_arg(&arg))
         .collect();
-    if paths.is_empty() {
-        return;
-    }
-    if let Ok(mut queue) = pending_open_files().lock() {
-        queue.append(&mut paths);
+    for path in paths {
+        enqueue_preloaded_open_file(path);
     }
 }
 
@@ -1420,9 +1444,7 @@ fn handle_opened_file_path(app: &tauri::AppHandle, path: PathBuf) {
         return;
     }
     if !FRONTEND_READY.load(Ordering::SeqCst) {
-        if let Ok(mut queue) = pending_open_files().lock() {
-            queue.push(path);
-        }
+        enqueue_preloaded_open_file(path);
         return;
     }
     let handle = app.clone();
@@ -1441,16 +1463,21 @@ fn handle_opened_file_path(app: &tauri::AppHandle, path: PathBuf) {
 #[tauri::command]
 async fn take_pending_open_file() -> Result<Option<OpenTextResponse>, String> {
     FRONTEND_READY.store(true, Ordering::SeqCst);
-    let next_path = pending_open_files()
+    let next_handle = pending_open_files()
         .lock()
         .ok()
         .and_then(|mut q| q.pop());
-    let Some(path) = next_path else {
+    let Some(handle) = next_handle else {
         return Ok(None);
     };
-    tauri::async_runtime::spawn_blocking(move || read_open_text_response(path).map(Some))
-        .await
-        .map_err(|e| format!("打开启动文件异常中断: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        handle
+            .join()
+            .map_err(|_| "预加载启动文件线程异常".to_string())?
+            .map(Some)
+    })
+    .await
+    .map_err(|e| format!("打开启动文件异常中断: {e}"))?
 }
 
 #[tauri::command]
@@ -1463,6 +1490,7 @@ async fn open_text_file(prompt: Option<String>) -> Result<OpenTextResponse, Stri
                 path: None,
                 filename: None,
                 content: None,
+                document: None,
             });
         };
         read_open_text_response(path)
@@ -1478,7 +1506,7 @@ fn main() {
         .setup(|app| {
             let handle = app.handle().clone();
             std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(2500));
+                std::thread::sleep(std::time::Duration::from_millis(1500));
                 if let Some(win) = handle.get_webview_window("main") {
                     reveal_main_window(&win);
                 }

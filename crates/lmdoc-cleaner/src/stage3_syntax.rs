@@ -82,15 +82,16 @@ pub fn repair_syntax(input: &str, stats: &mut CleanStats) -> String {
             continue;
         }
 
-        // Track multi-line $$...$$ or \[...\] display math blocks verbatim (with closing look-ahead,
+        // Track multi-line $$...$$ or \[...\] / \\[...\\] display math blocks verbatim (with closing look-ahead,
         // including content on the opening/closing line like `$$ \begin{aligned} ... \end{aligned} $$`).
         let trimmed_no_punct = trimmed.trim_end_matches(['。', '.', ',', '，', ';', '；']);
         if in_display_math {
-            if trimmed_no_punct == "$$" || trimmed_no_punct == r"\]" {
+            if trimmed_no_punct == "$$" || trimmed_no_punct == r"\]" || trimmed_no_punct == r"\\]" {
                 in_display_math = false;
                 output_lines.push("$$".to_string());
             } else if let Some(prefix) = trimmed_no_punct
                 .strip_suffix("$$")
+                .or_else(|| trimmed_no_punct.strip_suffix(r"\\]"))
                 .or_else(|| trimmed_no_punct.strip_suffix(r"\]"))
             {
                 let body = prefix.trim_end();
@@ -130,10 +131,14 @@ pub fn repair_syntax(input: &str, stats: &mut CleanStats) -> String {
             }
         }
 
-        // Normalize standalone `\[` or `\[ <expr>` display math opener ONLY if a matching `\]` exists ahead
-        if let Some(after_open) = trimmed.strip_prefix(r"\[") {
-            if !trimmed_no_punct.ends_with(r"\]")
-                && has_closing_delimiter_ahead(&lines[i + 1..], r"\]")
+        // Normalize standalone `\\[` or `\[` display math opener ONLY if a matching closer exists ahead
+        if let Some((after_open, closer)) = trimmed
+            .strip_prefix(r"\\[")
+            .map(|rest| (rest, r"\\]"))
+            .or_else(|| trimmed.strip_prefix(r"\[").map(|rest| (rest, r"\]")))
+        {
+            if !trimmed_no_punct.ends_with(closer)
+                && has_closing_delimiter_ahead(&lines[i + 1..], closer)
             {
                 stats.normalized_math_delimiters += 1;
                 in_display_math = true;
@@ -143,6 +148,21 @@ pub fn repair_syntax(input: &str, stats: &mut CleanStats) -> String {
                     output_lines.push(first_body.to_string());
                 }
                 i += 1;
+                continue;
+            }
+        }
+
+        // Multi-line stripped-backslash `[` ... `]` block emitted by Gemini App / ChatGPT App
+        // ONLY when the enclosed body contains strong LaTeX commands.
+        if trimmed == "[" {
+            if let Some(close_rel) = find_bare_bracket_math_closer(&lines[i + 1..]) {
+                stats.normalized_math_delimiters += 1;
+                output_lines.push("$$".to_string());
+                for body_line in &lines[i + 1..i + 1 + close_rel] {
+                    output_lines.push((*body_line).to_string());
+                }
+                output_lines.push("$$".to_string());
+                i += close_rel + 2;
                 continue;
             }
         }
@@ -187,18 +207,43 @@ pub fn repair_syntax(input: &str, stats: &mut CleanStats) -> String {
             continue;
         }
 
-        // Single-line \[ ... \] (including optional trailing punctuation like `\[ E = mc^2 \]。`)
-        if trimmed_no_punct.starts_with(r"\[")
-            && trimmed_no_punct.ends_with(r"\]")
-            && trimmed_no_punct.len() > 4
+        // Single-line \\[ ... \\] or \[ ... \] (including optional trailing punctuation like `\[ E = mc^2 \]。`)
+        if let Some(inner) = trimmed_no_punct
+            .strip_prefix(r"\\[")
+            .and_then(|s| s.strip_suffix(r"\\]"))
+            .or_else(|| trimmed_no_punct.strip_prefix(r"\[").and_then(|s| s.strip_suffix(r"\]")))
         {
-            let inner = trimmed_no_punct[2..trimmed_no_punct.len() - 2].trim();
+            let inner = inner.trim();
             if looks_like_math_content(inner) {
                 stats.normalized_math_delimiters += 1;
                 output_lines.push(format!("$${inner}$$"));
                 i += 1;
                 continue;
             }
+        }
+
+        // Single-line stripped-backslash `[ \LaTeX ]` from Gemini App / ChatGPT App
+        if let Some(inner) = trimmed_no_punct
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+        {
+            let inner = inner.trim();
+            if !inner.contains("](") && has_strong_latex_command(inner) && !contains_cjk(inner) {
+                stats.normalized_math_delimiters += 1;
+                output_lines.push(format!("$${inner}$$"));
+                i += 1;
+                continue;
+            }
+        }
+
+        // Bare standalone LaTeX display equation line (when mobile/desktop app strips `$$`/`\[...\]` completely)
+        if looks_like_bare_standalone_latex_line(trimmed_no_punct) {
+            stats.normalized_math_delimiters += 1;
+            output_lines.push("$$".to_string());
+            output_lines.push(trimmed_no_punct.to_string());
+            output_lines.push("$$".to_string());
+            i += 1;
+            continue;
         }
 
         let heading_fixed = normalize_missing_cjk_heading_space(line);
@@ -309,14 +354,98 @@ fn looks_like_math_content(inner: &str) -> bool {
     !has_cjk
 }
 
+fn contains_cjk(s: &str) -> bool {
+    s.chars().any(|c| (0x4E00..=0x9FFF).contains(&(c as u32)))
+}
+
+/// Returns true when `s` contains a high-confidence LaTeX math command (never plain prose or Windows paths).
+fn has_strong_latex_command(s: &str) -> bool {
+    if !s.contains('\\') {
+        return false;
+    }
+    static LATEX_CMD_RE: OnceLock<Regex> = OnceLock::new();
+    let re = LATEX_CMD_RE.get_or_init(|| {
+        Regex::new(
+            r"\\(?:frac|dfrac|tfrac|cfrac|sqrt|sum|prod|int|iint|iiint|oint|lim|limsup|liminf|partial|nabla|infty|cdot|cdots|ldots|dots|times|div|pm|mp|le|leq|ge|geq|ne|neq|approx|equiv|sim|simeq|cong|propto|to|rightarrow|leftarrow|Rightarrow|Leftarrow|leftrightarrow|Leftrightarrow|mapsto|in|notin|subset|subseteq|supset|supseteq|cup|cap|forall|exists|neg|land|lor|vec|hat|bar|tilde|dot|ddot|overline|underline|widehat|widetilde|mathbf|mathrm|mathbb|mathcal|mathfrak|boldsymbol|bm|text|operatorname|left|right|big|Big|bigg|Bigg|sin|cos|tan|cot|sec|csc|arcsin|arccos|arctan|sinh|cosh|tanh|exp|ln|log|det|dim|ker|arg|max|min|sup|inf|alpha|beta|gamma|delta|epsilon|varepsilon|zeta|eta|theta|vartheta|iota|kappa|lambda|mu|nu|xi|pi|varpi|rho|varrho|sigma|varsigma|tau|upsilon|phi|varphi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Upsilon|Phi|Psi|Omega|begin|end|binom|choose|quad|qquad)\b",
+        )
+        .unwrap()
+    });
+    re.is_match(s)
+}
+
+/// Scans ahead for a matching bare `]` closing line for a stripped-backslash `[` display math block.
+fn find_bare_bracket_math_closer(following: &[&str]) -> Option<usize> {
+    let mut has_latex = false;
+    for (idx, line) in following.iter().enumerate().take(40) {
+        let t = line.trim();
+        if t.starts_with("```") || t.starts_with("~~~") || t.starts_with('#') {
+            return None;
+        }
+        let no_punct = t.trim_end_matches(['。', '.', ',', '，', ';', '；']);
+        if no_punct == "]" {
+            return if has_latex { Some(idx) } else { None };
+        }
+        if has_strong_latex_command(t) {
+            has_latex = true;
+        }
+    }
+    None
+}
+
+/// Detects bare standalone display-LaTeX lines whose outer `$$` / `\[...\]` were stripped by
+/// native mobile/desktop LLM apps (e.g. `\frac{\partial u}{\partial t} = \alpha \nabla^2 u`).
+fn looks_like_bare_standalone_latex_line(trimmed: &str) -> bool {
+    if trimmed.len() < 4
+        || contains_cjk(trimmed)
+        || trimmed.contains('$')
+        || trimmed.contains('`')
+        || trimmed.contains("http://")
+        || trimmed.contains("https://")
+        || trimmed.starts_with(['#', '>', '|', '-', '*', '+', '!'])
+    {
+        return false;
+    }
+    // Reject Windows paths like `C:\Users\...` or UNC paths `\\server\share`
+    if trimmed.starts_with(r"\\")
+        || (trimmed.len() >= 3
+            && trimmed.as_bytes()[0].is_ascii_alphabetic()
+            && trimmed.as_bytes()[1] == b':'
+            && trimmed.as_bytes()[2] == b'\\')
+    {
+        return false;
+    }
+    // Must contain a strong LaTeX math command AND either a math operator/structure or start with `\`
+    if !has_strong_latex_command(trimmed) {
+        return false;
+    }
+    let has_math_structure = trimmed.contains('=')
+        || trimmed.contains('^')
+        || trimmed.contains('_')
+        || trimmed.contains('{')
+        || trimmed.starts_with('\\');
+    if !has_math_structure {
+        return false;
+    }
+    // Reject prose sentences containing multiple long plain English words (e.g. `Use \alpha to scale the output`)
+    let prose_words = trimmed
+        .split_whitespace()
+        .filter(|w| w.len() >= 4 && w.bytes().all(|b| b.is_ascii_alphabetic()))
+        .count();
+    prose_words <= 2
+}
+
 fn normalize_plain_segment(seg: &str, stats: &mut CleanStats) -> String {
+    static DOUBLE_ESC_DISPLAY_RE: OnceLock<Regex> = OnceLock::new();
+    static DOUBLE_ESC_PAREN_RE: OnceLock<Regex> = OnceLock::new();
+    static ESCAPED_DOLLAR_MATH_RE: OnceLock<Regex> = OnceLock::new();
     static INLINE_DISPLAY_RE: OnceLock<Regex> = OnceLock::new();
     static INLINE_PAREN_RE: OnceLock<Regex> = OnceLock::new();
+    static BARE_PAREN_LATEX_RE: OnceLock<Regex> = OnceLock::new();
     static CJK_BOLD_RE: OnceLock<Regex> = OnceLock::new();
 
-    // Single-line embedded \[ ... \] -> $$...$$ (guarded against escaped Markdown brackets like `\[确定\]`)
-    let display_re = INLINE_DISPLAY_RE.get_or_init(|| Regex::new(r"\\\[(.+?)\\\]").unwrap());
-    let mut s = display_re
+    // 1. Double-escaped \\[ ... \\] and \\( ... \\) from Gemini App / Qwen / Kimi / Notion
+    let dbl_display_re = DOUBLE_ESC_DISPLAY_RE.get_or_init(|| Regex::new(r"\\\\\[(.+?)\\\\\]").unwrap());
+    let mut s = dbl_display_re
         .replace_all(seg, |caps: &regex::Captures| {
             let inner = caps[1].trim();
             if !looks_like_math_content(inner) {
@@ -327,7 +456,32 @@ fn normalize_plain_segment(seg: &str, stats: &mut CleanStats) -> String {
         })
         .into_owned();
 
-    // \( ... \) -> $...$ (guarded against escaped CJK parentheticals like `\(见下文\)`)
+    let dbl_paren_re = DOUBLE_ESC_PAREN_RE.get_or_init(|| Regex::new(r"\\\\\((.+?)\\\\\)").unwrap());
+    s = dbl_paren_re
+        .replace_all(&s, |caps: &regex::Captures| {
+            let inner = caps[1].trim();
+            if !looks_like_math_content(inner) {
+                return caps[0].to_string();
+            }
+            stats.normalized_math_delimiters += 1;
+            format!("${inner}$")
+        })
+        .into_owned();
+
+    // 2. Single-line embedded \[ ... \] -> $$...$$ (guarded against escaped Markdown brackets like `\[确定\]`)
+    let display_re = INLINE_DISPLAY_RE.get_or_init(|| Regex::new(r"\\\[(.+?)\\\]").unwrap());
+    s = display_re
+        .replace_all(&s, |caps: &regex::Captures| {
+            let inner = caps[1].trim();
+            if !looks_like_math_content(inner) {
+                return caps[0].to_string();
+            }
+            stats.normalized_math_delimiters += 1;
+            format!("$${inner}$$")
+        })
+        .into_owned();
+
+    // 3. \( ... \) -> $...$ (guarded against escaped CJK parentheticals like `\(见下文\)`)
     let paren_re = INLINE_PAREN_RE.get_or_init(|| Regex::new(r"\\\((.+?)\\\)").unwrap());
     s = paren_re
         .replace_all(&s, |caps: &regex::Captures| {
@@ -339,6 +493,63 @@ fn normalize_plain_segment(seg: &str, stats: &mut CleanStats) -> String {
             format!("${inner}$")
         })
         .into_owned();
+
+    // 4. Over-escaped \$ ... \$ -> $...$ ONLY when inner carries genuine math signal (never currency like `\$100`)
+    let esc_dollar_re = ESCAPED_DOLLAR_MATH_RE
+        .get_or_init(|| Regex::new(r"\\\$([^$\n]{1,120})\\\$").unwrap());
+    s = esc_dollar_re
+        .replace_all(&s, |caps: &regex::Captures| {
+            let inner = caps[1].trim();
+            let has_signal = inner.contains('\\')
+                || inner.contains('^')
+                || inner.contains('_')
+                || inner.contains('=');
+            if !has_signal || contains_cjk(inner) {
+                return caps[0].to_string();
+            }
+            stats.normalized_math_delimiters += 1;
+            format!("${inner}$")
+        })
+        .into_owned();
+
+    // 5. Stripped-backslash inline `( \LaTeX )` emitted by Gemini App / ChatGPT App
+    //    Strictly guarded: MUST contain a strong LaTeX command, no CJK, no `$`, and not preceded by `]` (links).
+    if s.contains('(') && s.contains('\\') {
+        let bare_paren_re = BARE_PAREN_LATEX_RE
+            .get_or_init(|| Regex::new(r"\(([^()$\n]{2,140})\)").unwrap());
+        let snapshot = s.clone();
+        let mut out = String::with_capacity(snapshot.len());
+        let mut last = 0usize;
+        for caps in bare_paren_re.captures_iter(&snapshot) {
+            let full = caps.get(0).unwrap();
+            let prev_byte = if full.start() > 0 {
+                Some(snapshot.as_bytes()[full.start() - 1])
+            } else {
+                None
+            };
+            let inner = caps[1].trim();
+            let is_link_target = prev_byte == Some(b']');
+            let is_escaped_open = prev_byte == Some(b'\\');
+            if !is_link_target
+                && !is_escaped_open
+                && !contains_cjk(inner)
+                && !inner.contains("http://")
+                && !inner.contains("https://")
+                && has_strong_latex_command(inner)
+            {
+                out.push_str(&snapshot[last..full.start()]);
+                stats.normalized_math_delimiters += 1;
+                out.push('$');
+                out.push_str(inner);
+                out.push('$');
+                last = full.end();
+            }
+        }
+        if last > 0 {
+            out.push_str(&snapshot[last..]);
+            s = out;
+        }
+    }
 
     // Unescape over-escaped `\*\*bold\*\*` outside code spans/blocks (common in Notion/Word/LLM exports)
     static ESCAPED_BOLD_RE: OnceLock<Regex> = OnceLock::new();
@@ -772,5 +983,34 @@ mod tests {
         assert!(out.contains("**二次验证**"));
         assert!(out.contains("`** 源码 **`"));
         assert_eq!(stats.repaired_cjk_bolds, 2);
+    }
+
+    #[test]
+    fn recovers_gemini_and_app_double_escaped_stripped_and_bare_latex_with_safe_guards() {
+        let input = "双重转义 \\\\(E = mc^2\\\\) 与 \\$ \\alpha + \\beta \\$。\n\n\
+\\\\[\n\
+\\int_0^1 x^2 dx = \\frac{1}{3}\n\
+\\\\]\n\n\
+去反斜杠行内 ( \\frac{a}{b} + \\sqrt{x} ) 与块级：\n\
+[ \\sum_{i=1}^n i = \\frac{n(n+1)}{2} ]\n\n\
+裸公式行：\n\
+\\nabla \\cdot \\mathbf{E} = \\frac{\\rho}{\\varepsilon_0}\n\n\
+误报保护：价格 \\$100 到 \\$200，链接 [论文](https://example.com/a)，路径 C:\\Users\\test\\file.txt，中文括注（例如 \\alpha 符号）。";
+        let mut stats = CleanStats::default();
+        let out = repair_syntax(input, &mut stats);
+        assert!(out.contains("$E = mc^2$"), "got: {out}");
+        assert!(out.contains(r"$\alpha + \beta$"), "got: {out}");
+        assert!(out.contains("$$\n\\int_0^1 x^2 dx = \\frac{1}{3}\n$$"), "got: {out}");
+        assert!(out.contains(r"$\frac{a}{b} + \sqrt{x}$"), "got: {out}");
+        assert!(out.contains(r"$$\sum_{i=1}^n i = \frac{n(n+1)}{2}$$"), "got: {out}");
+        assert!(
+            out.contains("$$\n\\nabla \\cdot \\mathbf{E} = \\frac{\\rho}{\\varepsilon_0}\n$$"),
+            "got: {out}"
+        );
+        // Negative guards: currency, markdown links, Windows path, CJK prose must stay untouched
+        assert!(out.contains(r"\$100 到 \$200"), "currency must stay escaped: {out}");
+        assert!(out.contains("[论文](https://example.com/a)"), "link must stay intact: {out}");
+        assert!(out.contains(r"C:\Users\test\file.txt"), "windows path must stay intact: {out}");
+        assert!(out.contains("（例如 \\alpha 符号）"), "cjk prose must stay intact: {out}");
     }
 }

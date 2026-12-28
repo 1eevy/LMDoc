@@ -127,6 +127,7 @@ interface OpenTextResponse {
   path?: string | null;
   filename?: string | null;
   content?: string | null;
+  document?: LmDocAst | null;
 }
 
 const cleanOptions: CleanOptions = {
@@ -555,7 +556,7 @@ function resetEditorDocument(view: EditorView, pmDoc: PMNode): void {
       : "",
   });
   updateToolbarState(view);
-  updateOutline(view);
+  if (showOutline) updateOutline(view);
   syncDocTitle(view);
   updateStatusBar(view);
 }
@@ -943,11 +944,25 @@ function pickLocalFile(accept: string, onRead: (filename: string, text: string) 
   input.click();
 }
 
+function isDefaultCleanOptions(): boolean {
+  return (
+    cleanOptions.strip_web_citations &&
+    cleanOptions.strip_ai_pleasantries &&
+    cleanOptions.normalize_emoji_bullets &&
+    cleanOptions.strip_heading_numbers &&
+    cleanOptions.absorb_captions &&
+    cleanOptions.strip_thinking_blocks &&
+    cleanOptions.convert_mermaid_blocks &&
+    cleanOptions.clean_inline_code
+  );
+}
+
 async function applyOpenedTextFile(
   view: EditorView,
   filename: string,
   text: string,
-  diskPath: string | null
+  diskPath: string | null,
+  precleanedDoc?: LmDocAst | null
 ): Promise<void> {
   const base = filename.replace(/\.(md|markdown|txt|html|htm)$/i, "");
   const isHtml = /\.(html|htm)$/i.test(filename);
@@ -956,12 +971,28 @@ async function applyOpenedTextFile(
   lastRawHtml = isHtml ? text : null;
   currentMarkdownPath = isEditableMd && diskPath ? diskPath : null;
   currentMarkdownSource = isEditableMd && diskPath ? text : null;
-  await runCleanAndApply(view, text, isHtml ? text : null, true, base, true);
-  if (currentMarkdownPath) {
-    isDirty = false;
-    syncDocTitle(view);
+
+  if (precleanedDoc && isDefaultCleanOptions()) {
+    ++cleanEpoch;
+    currentDocName = base;
+    currentMeta = { ...currentMeta, ...(precleanedDoc.meta ?? {}), theme_id: currentThemeId };
+    isDirty = !currentMarkdownPath;
+    const pmDoc = astToProseMirrorDoc(precleanedDoc);
+    resetEditorDocument(view, pmDoc);
     const mdEl = document.getElementById("md-editor") as HTMLTextAreaElement | null;
-    if (mdEl) mdEl.value = currentMarkdownSource ?? text;
+    if (mdEl) {
+      mdEl.value = currentMarkdownPath
+        ? (currentMarkdownSource ?? text)
+        : astToMarkdown(proseMirrorDocToAst(view.state.doc, currentMeta));
+    }
+  } else {
+    await runCleanAndApply(view, text, isHtml ? text : null, true, base, true);
+    if (currentMarkdownPath) {
+      isDirty = false;
+      syncDocTitle(view);
+      const mdEl = document.getElementById("md-editor") as HTMLTextAreaElement | null;
+      if (mdEl) mdEl.value = currentMarkdownSource ?? text;
+    }
   }
   showToast(t(`已打开：${filename}`, `Opened: ${filename}`), 2600);
 }
@@ -972,7 +1003,7 @@ async function importMarkdownFile(view: EditorView): Promise<void> {
       prompt: t("选择要打开的 Markdown / 文本文件", "Select a Markdown / Text file"),
     });
     if (resp.cancelled || resp.content == null || !resp.filename) return;
-    await applyOpenedTextFile(view, resp.filename, resp.content, resp.path ?? null);
+    await applyOpenedTextFile(view, resp.filename, resp.content, resp.path ?? null, resp.document ?? null);
   } catch (err) {
     showToast(t(`打开文件失败：${String(err)}`, `Failed to open file: ${String(err)}`), 5000);
   }
@@ -1023,7 +1054,7 @@ async function applyIncomingOpenFile(view: EditorView, resp: OpenTextResponse): 
       return;
     }
   }
-  await applyOpenedTextFile(view, resp.filename, resp.content, resp.path ?? null);
+  await applyOpenedTextFile(view, resp.filename, resp.content, resp.path ?? null, resp.document ?? null);
 }
 
 function openProjectFile(view: EditorView): void {
@@ -2559,33 +2590,29 @@ function boot(): void {
     }
     styleEl.textContent = DEFAULT_THEME_BUNDLE.css;
 
+    // On macOS, a hidden NSWindow is occluded so WKWebView throttles/suspends
+    // requestAnimationFrame(). Invoke show_main_window directly after DOM commit.
     const revealWindow = () => {
-      requestAnimationFrame(() => {
-        void invoke("show_main_window").catch(() => {});
-      });
+      void invoke("show_main_window").catch(() => {});
     };
 
-    // Register OS file-open listener first, then consume any launch-time file argument
-    // before loading the fallback demo document and revealing the window.
+    // Register OS file-open listener and consume any preloaded launch-time file
+    // concurrently so startup avoids serial IPC roundtrips before showing the window.
     void (async () => {
       let openedExternal = false;
       let pendingEventOpen: Promise<void> | null = null;
-      try {
-        await listen<OpenTextResponse>("lmdoc://open-file", (event) => {
-          openedExternal = true;
-          pendingEventOpen = applyIncomingOpenFile(view, event.payload);
-        });
-      } catch {
-        // Ignore when running outside Tauri webview
-      }
-      try {
-        const pending = await invoke<OpenTextResponse | null>("take_pending_open_file");
-        if (pending && !pending.cancelled && pending.content != null && pending.filename) {
-          openedExternal = true;
-          await applyIncomingOpenFile(view, pending);
-        }
-      } catch (err) {
+      const listenPromise = listen<OpenTextResponse>("lmdoc://open-file", (event) => {
+        openedExternal = true;
+        pendingEventOpen = applyIncomingOpenFile(view, event.payload);
+      }).catch(() => {});
+      const pendingPromise = invoke<OpenTextResponse | null>("take_pending_open_file").catch((err) => {
         showToast(t(`打开启动文件失败：${String(err)}`, `Failed to open file: ${String(err)}`), 5000);
+        return null;
+      });
+      const [, pending] = await Promise.all([listenPromise, pendingPromise]);
+      if (pending && !pending.cancelled && pending.content != null && pending.filename) {
+        openedExternal = true;
+        await applyIncomingOpenFile(view, pending);
       }
       if (pendingEventOpen) {
         await pendingEventOpen;
