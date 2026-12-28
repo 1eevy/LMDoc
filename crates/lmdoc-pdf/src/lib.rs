@@ -118,7 +118,7 @@ fn unique_temp_token() -> String {
 
 /// Strips Windows extended-length verbatim path prefixes (`\\?\` / `\\?\UNC\`) that
 /// Chromium/Edge command-line flags (`--user-data-dir`, `--print-to-pdf`) reject.
-fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     let raw = path.to_string_lossy();
     if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
         PathBuf::from(format!(r"\\{unc}"))
@@ -176,6 +176,28 @@ pub fn detect_available_backends() -> Vec<PdfBackend> {
     }
 
     found
+}
+
+/// Converts a self-contained printable HTML document directly into a paginated PDF
+/// using ONLY the bundled macOS native WebKit helper (`lmdoc-html2pdf`), with zero
+/// dependency on external browsers or Office suites.
+#[cfg(target_os = "macos")]
+pub fn convert_html_to_pdf_macos_builtin(
+    html_path: &Path,
+    pdf_path: &Path,
+    page: &PageSpecMm,
+) -> Result<PdfBackend, PdfError> {
+    if let Some(parent) = pdf_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let helper = find_macos_webkit_helper().ok_or_else(|| PdfError::ConversionFailed {
+        backend: "macOS 内置 WebKit".to_string(),
+        message: "未找到内置 PDF 渲染组件 lmdoc-html2pdf，请确认应用包完整".to_string(),
+    })?;
+    run_macos_webkit_helper(&helper, html_path, pdf_path, page)?;
+    Ok(PdfBackend::MacWebKit(helper))
 }
 
 /// Converts a self-contained printable HTML document directly into a paginated PDF
@@ -272,23 +294,25 @@ fn find_headless_browsers() -> Vec<PathBuf> {
 
     #[cfg(target_os = "windows")]
     {
+        // Prefer Chrome/Brave before Edge for CLI headless fallback because Edge 128-141+
+        // can silently exit 0 without generating PDF when Startup Boost / SmartScreen is active.
         let mut candidates: Vec<PathBuf> = vec![
-            PathBuf::from(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
-            PathBuf::from(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
             PathBuf::from(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
             PathBuf::from(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
             PathBuf::from(r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"),
+            PathBuf::from(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+            PathBuf::from(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
         ];
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             let base = PathBuf::from(local);
-            candidates.push(base.join(r"Microsoft\Edge\Application\msedge.exe"));
             candidates.push(base.join(r"Google\Chrome\Application\chrome.exe"));
             candidates.push(base.join(r"BraveSoftware\Brave-Browser\Application\brave.exe"));
+            candidates.push(base.join(r"Microsoft\Edge\Application\msedge.exe"));
         }
         for c in candidates {
             push_unique(c);
         }
-        for name in ["msedge.exe", "chrome.exe", "brave.exe"] {
+        for name in ["chrome.exe", "brave.exe", "msedge.exe"] {
             if let Some(p) = resolve_in_path(name) {
                 push_unique(p);
             }
@@ -320,7 +344,7 @@ fn find_headless_browsers() -> Vec<PathBuf> {
     found
 }
 
-fn path_to_file_url(path: &Path) -> String {
+pub fn path_to_file_url(path: &Path) -> String {
     let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let cleaned = strip_verbatim_prefix(&abs);
     let normalized = cleaned.to_string_lossy().replace('\\', "/");
@@ -340,7 +364,7 @@ fn path_to_file_url(path: &Path) -> String {
     }
 }
 
-fn is_valid_pdf_file(path: &Path) -> bool {
+pub fn is_valid_pdf_file(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
@@ -368,26 +392,30 @@ fn run_headless_browser_attempt(
     std::fs::create_dir_all(&profile_dir)?;
 
     let user_data_arg = format!("--user-data-dir={}", profile_dir.display());
+    // Edge 128+/141+ on Windows requires forward slashes in `--print-to-pdf=` paths
+    #[cfg(windows)]
+    let pdf_arg = format!(
+        "--print-to-pdf={}",
+        staged_pdf.to_string_lossy().replace('\\', "/")
+    );
+    #[cfg(not(windows))]
     let pdf_arg = format!("--print-to-pdf={}", staged_pdf.display());
 
     let mut cmd = Command::new(browser);
     cmd.args([
         headless_flag,
         "--disable-gpu",
-        "--disable-software-rasterizer",
         "--no-first-run",
         "--no-default-browser-check",
         "--no-pdf-header-footer",
-        "--print-to-pdf-no-header",
         "--allow-file-access-from-files",
         "--disable-extensions",
         "--disable-background-networking",
         "--disable-sync",
         "--disable-crash-reporter",
-        "--disable-features=Translate",
+        "--disable-features=Translate,msSmartScreenProtection",
         "--metrics-recording-only",
         "--mute-audio",
-        "--virtual-time-budget=10000",
     ])
     .arg(&user_data_arg)
     .arg(&pdf_arg)

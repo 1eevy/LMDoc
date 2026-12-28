@@ -6,7 +6,7 @@ use lmdoc_ast::{BlockNode, Document};
 use lmdoc_cleaner::{CleanOptions, CleanStats, ClipboardInput, clean_clipboard};
 use lmdoc_docx::media::{decode_base64, inspect_image_dimensions};
 use lmdoc_docx::{DocxOptions, compile_to_file};
-use lmdoc_pdf::{PageSpecMm, convert_html_to_pdf};
+use lmdoc_pdf::PageSpecMm;
 use lmdoc_theme::{ThemeSpec, builtin_presets, load_preset};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -506,7 +506,244 @@ fn delete_or_reset_theme(theme_id: String) -> Result<Vec<ThemeListItem>, String>
     Ok(build_theme_list())
 }
 
+#[cfg(target_os = "windows")]
+fn render_html_to_pdf_webview2(
+    app: &tauri::AppHandle,
+    html_path: &std::path::Path,
+    pdf_path: &std::path::Path,
+    page: &PageSpecMm,
+) -> Result<(), String> {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+    use std::time::Duration;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2Environment6, ICoreWebView2_7,
+    };
+    use webview2_com::{NavigationCompletedEventHandler, PrintToPdfCompletedHandler, take_pwstr};
+    use windows_core::{BOOL, HSTRING, Interface, PWSTR};
+
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let label = format!("lmdoc-pdf-worker-{pid}-{nanos}");
+    let temp_root = lmdoc_pdf::strip_verbatim_prefix(&std::env::temp_dir());
+    let staged_pdf = temp_root.join(format!("lmdoc_wv2_out_{pid}_{nanos}.pdf"));
+
+    let blank_url = tauri::Url::parse("about:blank")
+        .map_err(|e| format!("初始化内置 WebView2 空白页失败: {e}"))?;
+    let win = tauri::WebviewWindowBuilder::new(app, &label, tauri::WebviewUrl::External(blank_url))
+        .title("LMDoc PDF Renderer")
+        .visible(false)
+        .skip_taskbar(true)
+        .decorations(false)
+        .inner_size(794.0, 1123.0)
+        .build()
+        .map_err(|e| format!("创建内置 WebView2 渲染窗口失败: {e}"))?;
+
+    let file_url = lmdoc_pdf::path_to_file_url(html_path);
+
+    // Phase 1: Navigate the hidden WebView2 worker to our self-contained local HTML file
+    let (nav_tx, nav_rx) = mpsc::channel::<Result<(), String>>();
+    let nav_tx_outer = nav_tx.clone();
+    let nav_dispatch = win.with_webview(move |webview| unsafe {
+        let controller = webview.controller();
+        let core = match controller.CoreWebView2() {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = nav_tx_outer.send(Err(format!("获取 CoreWebView2 失败: {e}")));
+                return;
+            }
+        };
+
+        let done = Arc::new(AtomicBool::new(false));
+        let token_holder: Arc<Mutex<i64>> = Arc::new(Mutex::new(0));
+        let token_for_cb = token_holder.clone();
+        let tx_cb = nav_tx_outer.clone();
+
+        let nav_handler = NavigationCompletedEventHandler::create(Box::new(
+            move |sender, args| -> windows_core::Result<()> {
+                let Some(wv) = sender else {
+                    return Ok(());
+                };
+                unsafe {
+                    let mut raw_src = PWSTR::null();
+                    if wv.Source(&mut raw_src).is_ok() {
+                        let src_str = take_pwstr(raw_src);
+                        if !src_str.to_ascii_lowercase().starts_with("file://") {
+                            return Ok(());
+                        }
+                    }
+                    if done.swap(true, Ordering::SeqCst) {
+                        return Ok(());
+                    }
+                    if let Ok(tok) = token_for_cb.lock() {
+                        if *tok != 0 {
+                            let _ = wv.remove_NavigationCompleted(*tok);
+                        }
+                    }
+                    if let Some(a) = args {
+                        let mut ok = BOOL(0);
+                        if a.IsSuccess(&mut ok).is_ok() && !ok.as_bool() {
+                            let _ = tx_cb.send(Err("内置 WebView2 加载导出页面失败".to_string()));
+                            return Ok(());
+                        }
+                    }
+                    let _ = tx_cb.send(Ok(()));
+                }
+                Ok(())
+            },
+        ));
+
+        let mut token: i64 = 0;
+        if let Err(e) = core.add_NavigationCompleted(&nav_handler, &mut token) {
+            let _ = nav_tx_outer.send(Err(format!("注册 WebView2 导航回调失败: {e}")));
+            return;
+        }
+        if let Ok(mut guard) = token_holder.lock() {
+            *guard = token;
+        }
+
+        let nav_url = HSTRING::from(&file_url);
+        if let Err(e) = core.Navigate(&nav_url) {
+            let _ = nav_tx_outer.send(Err(format!("WebView2 加载导出 HTML 失败: {e}")));
+        }
+    });
+
+    if let Err(e) = nav_dispatch {
+        let _ = win.destroy();
+        let _ = std::fs::remove_file(&staged_pdf);
+        return Err(format!("访问内置 WebView2 实例失败: {e}"));
+    }
+
+    match nav_rx.recv_timeout(Duration::from_secs(20)) {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            let _ = win.destroy();
+            let _ = std::fs::remove_file(&staged_pdf);
+            return Err(e);
+        }
+        Err(_) => {
+            let _ = win.destroy();
+            let _ = std::fs::remove_file(&staged_pdf);
+            return Err("内置 WebView2 加载导出页面超时（20s）".to_string());
+        }
+    }
+
+    // Allow inline data-URI KaTeX WOFF2 fonts & print layout to settle off the UI thread
+    std::thread::sleep(Duration::from_millis(150));
+
+    // Phase 2: Invoke native WebView2 ICoreWebView2_7::PrintToPdf silently
+    let staged_pdf_str = staged_pdf.to_string_lossy().to_string();
+    let page_spec = *page;
+    let (pdf_tx, pdf_rx) = mpsc::channel::<Result<(), String>>();
+    let pdf_tx_outer = pdf_tx.clone();
+
+    let print_dispatch = win.with_webview(move |webview| unsafe {
+        let controller = webview.controller();
+        let env = webview.environment();
+        let core = match controller.CoreWebView2() {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = pdf_tx_outer.send(Err(format!("获取 CoreWebView2 失败: {e}")));
+                return;
+            }
+        };
+        let wv7: ICoreWebView2_7 = match core.cast() {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = pdf_tx_outer.send(Err(format!("当前 WebView2 版本不支持 PrintToPdf: {e}")));
+                return;
+            }
+        };
+        let env6: ICoreWebView2Environment6 = match env.cast() {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = pdf_tx_outer
+                    .send(Err(format!("当前 WebView2 不支持 CreatePrintSettings: {e}")));
+                return;
+            }
+        };
+        let settings = match env6.CreatePrintSettings() {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = pdf_tx_outer.send(Err(format!("创建 WebView2 打印配置失败: {e}")));
+                return;
+            }
+        };
+        let _ = settings.SetPageWidth(page_spec.width_mm / 25.4);
+        let _ = settings.SetPageHeight(page_spec.height_mm / 25.4);
+        let _ = settings.SetMarginTop(page_spec.margin_top_mm / 25.4);
+        let _ = settings.SetMarginBottom(page_spec.margin_bottom_mm / 25.4);
+        let _ = settings.SetMarginLeft(page_spec.margin_left_mm / 25.4);
+        let _ = settings.SetMarginRight(page_spec.margin_right_mm / 25.4);
+        let _ = settings.SetShouldPrintBackgrounds(true);
+        let _ = settings.SetShouldPrintHeaderAndFooter(false);
+
+        let out_wstr = HSTRING::from(&staged_pdf_str);
+        let tx_done = pdf_tx_outer.clone();
+        let print_handler = PrintToPdfCompletedHandler::create(Box::new(
+            move |err, is_success| -> windows_core::Result<()> {
+                match err {
+                    Ok(()) if is_success => {
+                        let _ = tx_done.send(Ok(()));
+                    }
+                    Ok(()) => {
+                        let _ = tx_done.send(Err(
+                            "内置 WebView2 PrintToPdf 返回 isSuccessful=false".to_string(),
+                        ));
+                    }
+                    Err(e) => {
+                        let _ = tx_done.send(Err(format!("内置 WebView2 PrintToPdf 失败: {e}")));
+                    }
+                }
+                Ok(())
+            },
+        ));
+
+        if let Err(e) = wv7.PrintToPdf(&out_wstr, &settings, &print_handler) {
+            let _ = pdf_tx_outer.send(Err(format!("调用内置 WebView2 PrintToPdf 失败: {e}")));
+        }
+    });
+
+    if let Err(e) = print_dispatch {
+        let _ = win.destroy();
+        let _ = std::fs::remove_file(&staged_pdf);
+        return Err(format!("调度内置 WebView2 打印失败: {e}"));
+    }
+
+    let wait_res = match pdf_rx.recv_timeout(Duration::from_secs(30)) {
+        Ok(res) => res,
+        Err(_) => Err("内置 WebView2 PDF 渲染超时（30s）".to_string()),
+    };
+
+    let _ = win.destroy();
+
+    let final_res = match wait_res {
+        Ok(()) if lmdoc_pdf::is_valid_pdf_file(&staged_pdf) => {
+            if let Some(parent) = pdf_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+            }
+            std::fs::copy(&staged_pdf, pdf_path)
+                .map(|_| ())
+                .map_err(|e| format!("保存 PDF 文件失败: {e}"))
+        }
+        Ok(()) => Err("内置 WebView2 未生成有效的 PDF 文件".to_string()),
+        Err(e) => Err(e),
+    };
+
+    let _ = std::fs::remove_file(&staged_pdf);
+    final_res
+}
+
 fn render_html_string_to_pdf(
+    app: &tauri::AppHandle,
     html: &str,
     pdf_path: &std::path::Path,
     theme: &ThemeSpec,
@@ -519,15 +756,34 @@ fn render_html_string_to_pdf(
     let tmp_html = std::env::temp_dir().join(format!("lmdoc_export_{pid}_{nanos}.html"));
     std::fs::write(&tmp_html, html).map_err(|e| format!("写入临时 HTML 失败: {e}"))?;
     let page = PageSpecMm::from_theme(theme);
-    let result = convert_html_to_pdf(&tmp_html, pdf_path, &page);
+
+    #[cfg(target_os = "windows")]
+    let res = render_html_to_pdf_webview2(app, &tmp_html, pdf_path, &page)
+        .map(|()| "内置 WebView2 引擎".to_string());
+
+    #[cfg(target_os = "macos")]
+    let res = {
+        let _ = app;
+        lmdoc_pdf::convert_html_to_pdf_macos_builtin(&tmp_html, pdf_path, &page)
+            .map(|b| b.display_name().to_string())
+            .map_err(|e| e.to_string())
+    };
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let res = {
+        let _ = app;
+        lmdoc_pdf::convert_html_to_pdf(&tmp_html, pdf_path, &page)
+            .map(|b| b.display_name().to_string())
+            .map_err(|e| e.to_string())
+    };
+
     let _ = std::fs::remove_file(&tmp_html);
-    result
-        .map(|b| b.display_name().to_string())
-        .map_err(|e| e.to_string())
+    res
 }
 
 #[tauri::command]
 async fn export_pdf(
+    app: tauri::AppHandle,
     html: String,
     preset_id: String,
     output_path: Option<String>,
@@ -538,7 +794,7 @@ async fn export_pdf(
             Some(ref raw) if !raw.trim().is_empty() => {
                 let p = PathBuf::from(raw.trim());
                 if p.is_absolute() {
-                    let backend = render_html_string_to_pdf(&html, &p, &theme)?;
+                    let backend = render_html_string_to_pdf(&app, &html, &p, &theme)?;
                     return Ok(ExportPdfResponse {
                         cancelled: false,
                         pdf_path: Some(p.display().to_string()),
@@ -563,7 +819,7 @@ async fn export_pdf(
             pdf_path.set_extension("pdf");
         }
 
-        let backend = render_html_string_to_pdf(&html, &pdf_path, &theme)?;
+        let backend = render_html_string_to_pdf(&app, &html, &pdf_path, &theme)?;
         Ok(ExportPdfResponse {
             cancelled: false,
             pdf_path: Some(pdf_path.display().to_string()),
