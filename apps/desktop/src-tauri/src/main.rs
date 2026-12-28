@@ -536,14 +536,43 @@ fn render_html_to_pdf_webview2(
 
     let blank_url = tauri::Url::parse("about:blank")
         .map_err(|e| format!("初始化内置 WebView2 空白页失败: {e}"))?;
-    let win = tauri::WebviewWindowBuilder::new(app, &label, tauri::WebviewUrl::External(blank_url))
+    let build_worker = |worker_label: &str, isolated_profile: Option<PathBuf>| {
+        let mut builder = tauri::WebviewWindowBuilder::new(
+            app,
+            worker_label,
+            tauri::WebviewUrl::External(blank_url.clone()),
+        )
         .title("LMDoc PDF Renderer")
         .visible(false)
         .skip_taskbar(true)
         .decorations(false)
-        .inner_size(794.0, 1123.0)
-        .build()
-        .map_err(|e| format!("创建内置 WebView2 渲染窗口失败: {e}"))?;
+        .inner_size(794.0, 1123.0);
+        if let Some(args) = app
+            .config()
+            .app
+            .windows
+            .first()
+            .and_then(|w| w.additional_browser_args.as_deref())
+        {
+            builder = builder.additional_browser_args(args);
+        }
+        if let Some(profile_dir) = isolated_profile {
+            builder = builder.data_directory(profile_dir);
+        }
+        builder.build()
+    };
+
+    let win = match build_worker(&label, None) {
+        Ok(w) => w,
+        Err(first_err) => {
+            // Fallback to a dedicated WebView2 user-data directory if the shared
+            // environment rejects options with ERROR_INVALID_STATE (0x8007139F).
+            let fallback_label = format!("{label}-iso");
+            let fallback_profile = temp_root.join("lmdoc_wv2_pdf_profile");
+            build_worker(&fallback_label, Some(fallback_profile))
+                .map_err(|e| format!("创建内置 WebView2 渲染窗口失败: {first_err}；隔离重试亦失败: {e}"))?
+        }
+    };
 
     let file_url = lmdoc_pdf::path_to_file_url(html_path);
 
