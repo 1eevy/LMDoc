@@ -2598,11 +2598,25 @@ function boot(): void {
       });
       canvasResizeObserver.observe(canvasEl);
     }
-    void refreshThemeCatalog().then(() => applyTheme(currentThemeId, view));
+    const revealWindow = () => {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          void invoke("show_main_window").catch(() => {});
+        });
+      });
+    };
+
+    const themeReady = refreshThemeCatalog()
+      .then(() => applyTheme(currentThemeId, view))
+      .catch(() => {});
+    const maxWait = new Promise<void>((resolve) => window.setTimeout(resolve, 350));
+    void Promise.race([themeReady, maxWait]).finally(revealWindow);
+
     checkDraftRecovery(view);
   } catch (err) {
     console.error("LMDoc boot failed:", err);
     showBootError(err);
+    void invoke("show_main_window").catch(() => {});
   }
 }
 

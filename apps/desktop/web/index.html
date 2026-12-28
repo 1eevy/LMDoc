@@ -4,6 +4,19 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>LMDoc</title>
+    <style>
+      html, body { margin: 0; background: #dfe3ea; }
+      html[data-color-scheme="dark"], html[data-color-scheme="dark"] body { background: #0f172a; }
+    </style>
+    <script>
+      (function () {
+        try {
+          var s = localStorage.getItem("lmdoc_color_scheme_v1");
+          var dark = s === "dark" || (s !== "light" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          document.documentElement.dataset.colorScheme = dark ? "dark" : "light";
+        } catch (e) {}
+      })();
+    </script>
     <link rel="stylesheet" href="/src/styles/a4.css" />
   </head>
   <body>

@@ -11,6 +11,22 @@ use lmdoc_theme::{ThemeSpec, builtin_presets, load_preset};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::Manager;
+
+static MAIN_WINDOW_SHOWN: AtomicBool = AtomicBool::new(false);
+
+fn reveal_main_window(window: &tauri::WebviewWindow) {
+    if !MAIN_WINDOW_SHOWN.swap(true, Ordering::SeqCst) {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+#[tauri::command]
+fn show_main_window(window: tauri::WebviewWindow) {
+    reveal_main_window(&window);
+}
 
 #[derive(Serialize)]
 struct CleanPasteResponse {
@@ -1082,7 +1098,18 @@ async fn open_text_file(prompt: Option<String>) -> Result<OpenTextResponse, Stri
 fn main() {
     prune_image_cache_background();
     tauri::Builder::default()
+        .setup(|app| {
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(2500));
+                if let Some(win) = handle.get_webview_window("main") {
+                    reveal_main_window(&win);
+                }
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
+            show_main_window,
             clean_paste,
             purify_ast,
             print_document,
