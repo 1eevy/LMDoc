@@ -179,14 +179,13 @@ export function updateToolbarThemes(
   for (const item of themes) {
     const opt = document.createElement("option");
     opt.value = item.id;
-    const displayName = localizeThemeName(item.id, item.name);
-    opt.textContent = t(`主题：${displayName}`, `Theme: ${displayName}`);
+    opt.textContent = localizeThemeName(item.id, item.name);
     if (item.id === activeId) opt.selected = true;
     themeSelectEl.appendChild(opt);
   }
   const manageOpt = document.createElement("option");
   manageOpt.value = THEME_MANAGE_SENTINEL;
-  manageOpt.textContent = t("管理 / 自定义主题…", "Manage / Custom Themes…");
+  manageOpt.textContent = t("管理主题…", "Manage Themes…");
   themeSelectEl.appendChild(manageOpt);
   themeSelectEl.value = activeId;
 }
@@ -342,22 +341,22 @@ export function mountWordToolbar(
 
   // 1. High-frequency workflow actions front-left
   container.append(
-    makeButton(t("新建", "New"), t("新建空白文档 (⌘/Ctrl+N)", "New Blank Document (⌘/Ctrl+N)"), actions.onNewDocument),
-    makeButton(t("导入 MD", "Open MD"), t("导入 Markdown / 文本文件并清洗 (⌘/Ctrl+O)", "Import Markdown / Text File & Clean (⌘/Ctrl+O)"), actions.onImportMarkdown),
-    makeButton(t("粘贴清洗", "Paste & Clean"), t("读取剪贴板并一键清洗精排", "Read Clipboard, Clean & Format"), actions.onPasteClean, "accent"),
-    makeButton(t("对齐 MD", "Sync MD"), t("放弃精排修改，重新与 Markdown 源码对齐", "Discard WYSIWYG Edits & Sync from Markdown"), actions.onAlignFromMarkdown),
-    makeButton(t("导出 Word", "Export Word"), t("导出原生 Word 文档 (.docx) (⌘/Ctrl+⇧+E)", "Export Native Word (.docx) (⌘/Ctrl+Shift+E)"), actions.onExportDocx, "primary"),
-    makeButton(t("导出 PDF", "Export PDF"), t("独立高速导出 PDF (.pdf) (⌘/Ctrl+⇧+P)", "Export Standalone PDF (.pdf) (⌘/Ctrl+Shift+P)"), actions.onExportPdf)
+    makeButton(t("新建", "New"), t("新建 (⌘/Ctrl+N)", "New (⌘/Ctrl+N)"), actions.onNewDocument),
+    makeButton(t("打开 MD", "Open MD"), t("打开 Markdown (⌘/Ctrl+O)", "Open Markdown (⌘/Ctrl+O)"), actions.onImportMarkdown),
+    makeButton(t("粘贴清洗", "Paste & Clean"), t("粘贴并清洗", "Paste & Clean"), actions.onPasteClean, "accent"),
+    makeButton(t("对齐 MD", "Sync MD"), t("从 Markdown 同步", "Sync from Markdown"), actions.onAlignFromMarkdown),
+    makeButton(t("导出 Word", "Export Word"), t("导出 Word (.docx) (⌘/Ctrl+⇧+E)", "Export Word (.docx) (⌘/Ctrl+Shift+E)"), actions.onExportDocx, "primary"),
+    makeButton(t("导出 PDF", "Export PDF"), t("导出 PDF (.pdf) (⌘/Ctrl+⇧+P)", "Export PDF (.pdf) (⌘/Ctrl+Shift+P)"), actions.onExportPdf)
   );
 
   lastSelectedThemeId = actions.initialThemeId;
   themeSelectEl = makeSelect(
-    t("一键切换排版主题或进入主题管理", "Switch Document Theme or Open Theme Manager"),
+    t("排版主题", "Theme"),
     [
-      ["academic", t("主题：学术论文", "Theme: Academic Paper")],
-      ["official", t("主题：标准公文", "Theme: Official Document")],
-      ["tech_report", t("主题：技术报告", "Theme: Technical Report")],
-      [THEME_MANAGE_SENTINEL, t("管理 / 自定义主题…", "Manage / Custom Themes…")],
+      ["academic", t("学术论文", "Academic Paper")],
+      ["official", t("标准公文", "Official Document")],
+      ["tech_report", t("技术报告", "Technical Report")],
+      [THEME_MANAGE_SENTINEL, t("管理主题…", "Manage Themes…")],
     ],
     (val) => {
       if (val === THEME_MANAGE_SENTINEL) {
@@ -381,7 +380,7 @@ export function mountWordToolbar(
 
   // 3. Word-style Paragraph Style + Font + Size + Line Height
   headingSelectEl = makeSelect(
-    t("段落样式 / 标题层级", "Paragraph Style / Heading Level"),
+    t("段落样式", "Paragraph Style"),
     [
       ["p", t("正文", "Normal")],
       ["h1", t("标题 1", "Heading 1")],
@@ -403,9 +402,9 @@ export function mountWordToolbar(
   );
 
   fontSelectEl = makeSelect(
-    t("选中文字字体（仅作用于当前选区）", "Selection Font Family"),
+    t("字体", "Font"),
     [
-      ["", t("字体：默认", "Font: Default")],
+      ["", t("默认字体", "Default Font")],
       [`"Times New Roman", "Songti SC", "SimSun", serif`, t("宋体", "SimSun")],
       [`"Times New Roman", "STFangsong", "FangSong", serif`, t("仿宋", "FangSong")],
       [`"Times New Roman", "Heiti SC", "SimHei", sans-serif`, t("黑体", "SimHei")],
@@ -421,9 +420,9 @@ export function mountWordToolbar(
   );
 
   sizeSelectEl = makeSelect(
-    t("选中文字字号（仅作用于当前选区）", "Selection Font Size"),
+    t("字号", "Font Size"),
     [
-      ["", t("字号：默认", "Size: Default")],
+      ["", t("默认字号", "Default Size")],
       ["9pt", t("小五 (9pt)", "9pt")],
       ["10.5pt", t("五号 (10.5pt)", "10.5pt")],
       ["11pt", "11pt"],
@@ -442,15 +441,15 @@ export function mountWordToolbar(
   );
 
   lineHeightSelectEl = makeSelect(
-    t("段落行距", "Line Spacing"),
+    t("行距", "Line Spacing"),
     [
-      ["", t("行距：默认", "Spacing: Auto")],
-      ["1.0", t("1.0 倍行距", "1.0×")],
-      ["1.15", t("1.15 倍行距", "1.15×")],
-      ["1.25", t("1.25 倍行距", "1.25×")],
-      ["1.5", t("1.5 倍行距", "1.5×")],
-      ["1.75", t("1.75 倍行距", "1.75×")],
-      ["2.0", t("2.0 倍行距", "2.0×")],
+      ["", t("默认行距", "Auto Spacing")],
+      ["1.0", "1.0×"],
+      ["1.15", "1.15×"],
+      ["1.25", "1.25×"],
+      ["1.5", "1.5×"],
+      ["1.75", "1.75×"],
+      ["2.0", "2.0×"],
     ],
     (val) => {
       actions.onTypographyChange({ lineHeight: val });
@@ -502,9 +501,9 @@ export function mountWordToolbar(
   );
 
   colorSelectEl = makeSelect(
-    t("文字颜色（选择「A 自动」可清除颜色）", "Text Color (choose Auto to reset)"),
+    t("文字颜色", "Text Color"),
     [
-      ["", t("A 自动", "A Auto")],
+      ["", t("A 默认", "A Auto")],
       ["#111827", t("A 黑色", "A Black")],
       ["#1D4ED8", t("A 深蓝", "A Blue")],
       ["#B91C1C", t("A 砖红", "A Red")],
@@ -522,7 +521,7 @@ export function mountWordToolbar(
 
   addToggleBtn(
     t("高亮", "Highlight"),
-    t("文本高亮底纹 (⌘/Ctrl+Shift+H)", "Highlight Text (⌘/Ctrl+Shift+H)"),
+    t("高亮 (⌘/Ctrl+Shift+H)", "Highlight (⌘/Ctrl+Shift+H)"),
     () => toggleMark(lmdocSchema.marks.highlight, { color: "#FEF08A" })(view.state, view.dispatch),
     (s) => isMarkActive(s, lmdocSchema.marks.highlight)
   );
@@ -539,7 +538,7 @@ export function mountWordToolbar(
     (s) => isMarkActive(s, lmdocSchema.marks.subscript)
   );
   container.append(
-    makeButton(t("清格式", "Clear"), t("清除选中文本的行内格式", "Clear Inline Formatting"), () =>
+    makeButton(t("清格式", "Clear"), t("清除格式", "Clear Formatting"), () =>
       runAndFocus(() => clearInlineFormatting(view))
     ),
     makeSep()
@@ -554,7 +553,7 @@ export function mountWordToolbar(
   );
   addToggleBtn(
     t("居中", "Center"),
-    t("居中对齐", "Align Center"),
+    t("居中", "Center"),
     () => setBlockAlign(view, "center"),
     (s) => getCurrentBlockAlign(s) === "center"
   );
@@ -573,7 +572,7 @@ export function mountWordToolbar(
 
   indentToggleBtn = makeButton(
     t("首行缩进", "Indent"),
-    t("切换正文首行缩进 2 字符", "Toggle First-Line Indent (2ch)"),
+    t("首行缩进", "First-Line Indent"),
     () => {
       currentIndentEnabled = !currentIndentEnabled;
       indentToggleBtn?.classList.toggle("is-active", currentIndentEnabled);
@@ -586,21 +585,21 @@ export function mountWordToolbar(
 
   addToggleBtn(
     t("无序", "Bullets"),
-    t("项目符号列表 (⌘/Ctrl+Shift+8)", "Bullet List (⌘/Ctrl+Shift+8)"),
+    t("无序列表 (⌘/Ctrl+Shift+8)", "Bullet List (⌘/Ctrl+Shift+8)"),
     () => toggleBulletList(view.state, view.dispatch),
     (s) => isInsideNode(s, "bullet_list")
   );
   addToggleBtn(
     t("有序", "Numbered"),
-    t("编号列表 (⌘/Ctrl+Shift+7)", "Ordered List (⌘/Ctrl+Shift+7)"),
+    t("有序列表 (⌘/Ctrl+Shift+7)", "Ordered List (⌘/Ctrl+Shift+7)"),
     () => toggleOrderedList(view.state, view.dispatch),
     (s) => isInsideNode(s, "ordered_list")
   );
   container.append(
-    makeButton("⇥", t("增加列表缩进 (Tab)", "Increase Indent (Tab)"), () =>
+    makeButton("⇥", t("增加缩进 (Tab)", "Increase Indent (Tab)"), () =>
       runAndFocus(() => indentListItem(view.state, view.dispatch))
     ),
-    makeButton("⇤", t("减少列表缩进 (Shift+Tab)", "Decrease Indent (Shift+Tab)"), () =>
+    makeButton("⇤", t("减少缩进 (Shift+Tab)", "Decrease Indent (Shift+Tab)"), () =>
       runAndFocus(() => outdentListItem(view.state, view.dispatch))
     ),
     makeSep()
@@ -608,21 +607,21 @@ export function mountWordToolbar(
 
   // 6. Formal Word Document Insertions
   container.append(
-    makeButton(t("表格", "Table"), t("插入 3×3 三线表", "Insert 3×3 Table"), () =>
+    makeButton(t("表格", "Table"), t("插入表格", "Insert Table"), () =>
       runAndFocus(() => insertDefaultTable(view))
     ),
-    makeButton(t("图片", "Image"), t("插入本地图片 (PNG/JPG/WebP)", "Insert Local Image (PNG/JPG/WebP)"), actions.onInsertImage),
-    makeButton(t("公式", "Math"), t("插入独立 LaTeX 公式块", "Insert Display LaTeX Formula"), () =>
+    makeButton(t("图片", "Image"), t("插入图片", "Insert Image"), actions.onInsertImage),
+    makeButton(t("公式", "Math"), t("插入公式", "Insert Formula"), () =>
       runAndFocus(() => {
         const node = lmdocSchema.nodes.math_block.create({ latex: String.raw`\frac{a}{b}` });
         view.dispatch(view.state.tr.replaceSelectionWith(node));
       })
     ),
-    makeButton(t("分页", "Page Break"), t("插入手动分页符 (⌘/Ctrl+Enter)", "Insert Page Break (⌘/Ctrl+Enter)"), () =>
+    makeButton(t("分页", "Page Break"), t("分页符 (⌘/Ctrl+Enter)", "Page Break (⌘/Ctrl+Enter)"), () =>
       runAndFocus(() => insertPageBreak(view))
     ),
     makeSep(),
-    makeButton(t("查找", "Find"), t("查找与替换 (⌘/Ctrl+F)", "Find & Replace (⌘/Ctrl+F)"), actions.onFindReplace)
+    makeButton(t("查找", "Find"), t("查找替换 (⌘/Ctrl+F)", "Find & Replace (⌘/Ctrl+F)"), actions.onFindReplace)
   );
 
   updateToolbarState(view);
@@ -703,34 +702,34 @@ export function mountMarkdownToolbar(
   container.innerHTML = "";
 
   container.append(
-    makeButton(t("新建", "New"), t("新建空白文档 (⌘/Ctrl+N)", "New Blank Document (⌘/Ctrl+N)"), actions.onNewDocument),
-    makeButton(t("打开 MD", "Open MD"), t("打开 Markdown / 文本文件 (⌘/Ctrl+O)", "Open Markdown / Text File (⌘/Ctrl+O)"), actions.onImportMarkdown),
-    makeButton(t("保存 MD", "Save MD"), t("保存 Markdown 修改到原文件 (⌘/Ctrl+S)", "Save Markdown to File (⌘/Ctrl+S)"), actions.onSaveMarkdown, "accent"),
-    makeButton(t("粘贴清洗", "Paste & Clean"), t("读取剪贴板并一键清洗", "Read Clipboard & Clean"), actions.onPasteClean),
-    makeButton(t("导出 Word", "Export Word"), t("同步并导出原生 Word (.docx) (⌘/Ctrl+⇧+E)", "Sync & Export Native Word (.docx) (⌘/Ctrl+Shift+E)"), actions.onExportDocx, "primary"),
-    makeButton(t("导出 PDF", "Export PDF"), t("独立高速导出 PDF (.pdf) (⌘/Ctrl+⇧+P)", "Export Standalone PDF (.pdf) (⌘/Ctrl+Shift+P)"), actions.onExportPdf),
+    makeButton(t("新建", "New"), t("新建 (⌘/Ctrl+N)", "New (⌘/Ctrl+N)"), actions.onNewDocument),
+    makeButton(t("打开 MD", "Open MD"), t("打开 Markdown (⌘/Ctrl+O)", "Open Markdown (⌘/Ctrl+O)"), actions.onImportMarkdown),
+    makeButton(t("保存 MD", "Save MD"), t("保存 Markdown (⌘/Ctrl+S)", "Save Markdown (⌘/Ctrl+S)"), actions.onSaveMarkdown, "accent"),
+    makeButton(t("粘贴清洗", "Paste & Clean"), t("粘贴并清洗", "Paste & Clean"), actions.onPasteClean),
+    makeButton(t("导出 Word", "Export Word"), t("导出 Word (.docx) (⌘/Ctrl+⇧+E)", "Export Word (.docx) (⌘/Ctrl+Shift+E)"), actions.onExportDocx, "primary"),
+    makeButton(t("导出 PDF", "Export PDF"), t("导出 PDF (.pdf) (⌘/Ctrl+⇧+P)", "Export PDF (.pdf) (⌘/Ctrl+Shift+P)"), actions.onExportPdf),
     makeSep(),
     makeButton(t("撤销", "Undo"), t("撤销 (⌘/Ctrl+Z)", "Undo (⌘/Ctrl+Z)"), () => {
       ta.focus();
       document.execCommand("undo");
     }),
-    makeButton(t("重做", "Redo"), t("重做 (⌘/Ctrl+Y / ⌘+⇧+Z)", "Redo (⌘/Ctrl+Y / ⌘+Shift+Z)"), () => {
+    makeButton(t("重做", "Redo"), t("重做 (⌘/Ctrl+Y)", "Redo (⌘/Ctrl+Y)"), () => {
       ta.focus();
       document.execCommand("redo");
     }),
     makeSep(),
-    makeButton("H1", t("一级标题 (# )", "Heading 1 (# )"), () => prependMarkdownLine(ta, "# ", t("一级标题", "Heading 1"))),
-    makeButton("H2", t("二级标题 (## )", "Heading 2 (## )"), () => prependMarkdownLine(ta, "## ", t("二级标题", "Heading 2"))),
-    makeButton("H3", t("三级标题 (### )", "Heading 3 (### )"), () => prependMarkdownLine(ta, "### ", t("三级标题", "Heading 3"))),
-    makeButton("H4", t("四级标题 (#### )", "Heading 4 (#### )"), () => prependMarkdownLine(ta, "#### ", t("四级标题", "Heading 4"))),
+    makeButton("H1", t("标题 1", "Heading 1"), () => prependMarkdownLine(ta, "# ", t("标题 1", "Heading 1"))),
+    makeButton("H2", t("标题 2", "Heading 2"), () => prependMarkdownLine(ta, "## ", t("标题 2", "Heading 2"))),
+    makeButton("H3", t("标题 3", "Heading 3"), () => prependMarkdownLine(ta, "### ", t("标题 3", "Heading 3"))),
+    makeButton("H4", t("标题 4", "Heading 4"), () => prependMarkdownLine(ta, "#### ", t("标题 4", "Heading 4"))),
     makeSep(),
-    makeButton(t("粗体", "Bold"), t("Markdown 加粗 (**...**)", "Bold (**...**)"), () => wrapMarkdownSelection(ta, "**", "**", t("加粗文本", "bold text"))),
-    makeButton(t("斜体", "Italic"), t("Markdown 斜体 (*...*)", "Italic (*...*)"), () => wrapMarkdownSelection(ta, "*", "*", t("斜体文本", "italic text"))),
-    makeButton(t("删除线", "Strike"), t("Markdown 删除线 (~~...~~)", "Strikethrough (~~...~~)"), () => wrapMarkdownSelection(ta, "~~", "~~", t("删除文本", "strikethrough"))),
-    makeButton(t("高亮", "Mark"), t("Markdown 高亮 (==...==)", "Highlight (==...==)"), () => wrapMarkdownSelection(ta, "==", "==", t("高亮内容", "highlighted"))),
-    makeButton(t("行内代码", "Code"), t("行内代码 (`...`)", "Inline Code (`...`)"), () => wrapMarkdownSelection(ta, "`", "`", "code")),
-    makeButton(t("链接", "Link"), t("插入超链接 ([文本](url))", "Insert Link ([text](url))"), () => wrapMarkdownSelection(ta, "[", "](https://)", t("链接文字", "link text"))),
-    makeButton(t("网图", "Image URL"), t("插入网络图片链接 (![说明](URL))", "Insert Remote Image URL (![alt](URL))"), actions.onInsertRemoteImage),
+    makeButton(t("粗体", "Bold"), t("加粗", "Bold"), () => wrapMarkdownSelection(ta, "**", "**", t("加粗文本", "bold text"))),
+    makeButton(t("斜体", "Italic"), t("斜体", "Italic"), () => wrapMarkdownSelection(ta, "*", "*", t("斜体文本", "italic text"))),
+    makeButton(t("删除线", "Strike"), t("删除线", "Strikethrough"), () => wrapMarkdownSelection(ta, "~~", "~~", t("删除文本", "strikethrough"))),
+    makeButton(t("高亮", "Mark"), t("高亮", "Highlight"), () => wrapMarkdownSelection(ta, "==", "==", t("高亮内容", "highlighted"))),
+    makeButton(t("行内代码", "Code"), t("行内代码", "Inline Code"), () => wrapMarkdownSelection(ta, "`", "`", "code")),
+    makeButton(t("链接", "Link"), t("链接", "Link"), () => wrapMarkdownSelection(ta, "[", "](https://)", t("链接文字", "link text"))),
+    makeButton(t("网图", "Image URL"), t("网络图片", "Remote Image"), actions.onInsertRemoteImage),
     makeSep(),
     makeButton(t("无序", "Bullets"), t("无序列表 (- )", "Bullet List (- )"), () => prependMarkdownLine(ta, "- ", t("列表项", "List item"))),
     makeButton(t("有序", "Numbered"), t("有序列表 (1. )", "Ordered List (1. )"), () => prependMarkdownLine(ta, "1. ", t("列表项", "List item"))),

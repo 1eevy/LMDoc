@@ -171,10 +171,7 @@ export function mountMenubar(container: HTMLElement, opts: MenubarOptions): Menu
   outlineToggle.type = "button";
   outlineToggle.className = "lmdoc-menubar-icon-btn";
   outlineToggle.textContent = t("目录", "Outline");
-  outlineToggle.title = t(
-    "展开/收起文档章节目录 (⌘/Ctrl+\\)",
-    "Toggle Document Outline (⌘/Ctrl+\\)"
-  );
+  outlineToggle.title = t("目录 (⌘/Ctrl+\\)", "Outline (⌘/Ctrl+\\)");
   outlineToggle.onclick = () => opts.onToggleOutline();
 
   const modeSwitch = document.createElement("div");
@@ -183,27 +180,21 @@ export function mountMenubar(container: HTMLElement, opts: MenubarOptions): Menu
   wysiwygBtn.type = "button";
   wysiwygBtn.className = "lmdoc-mode-btn is-active";
   wysiwygBtn.textContent = t("精排视图", "WYSIWYG");
-  wysiwygBtn.title = t(
-    "Word A4 所见即所得精排模式 (⌘/Ctrl+/)",
-    "Word A4 WYSIWYG Layout Mode (⌘/Ctrl+/)"
-  );
+  wysiwygBtn.title = t("精排视图 (⌘/Ctrl+/)", "WYSIWYG (⌘/Ctrl+/)");
   wysiwygBtn.onclick = () => opts.onModeChange("wysiwyg");
 
   const mdBtn = document.createElement("button");
   mdBtn.type = "button";
   mdBtn.className = "lmdoc-mode-btn";
   mdBtn.textContent = "Markdown";
-  mdBtn.title = t(
-    "规范 Markdown 源码编辑模式 (⌘/Ctrl+/)",
-    "Markdown Source Mode (⌘/Ctrl+/)"
-  );
+  mdBtn.title = t("Markdown 源码 (⌘/Ctrl+/)", "Markdown Source (⌘/Ctrl+/)");
   mdBtn.onclick = () => opts.onModeChange("markdown");
 
   modeSwitch.append(wysiwygBtn, mdBtn);
 
   const zoomSelect = document.createElement("select");
   zoomSelect.className = "lmdoc-zoom-select";
-  zoomSelect.title = t("缩放比例 / 全宽适应窗口", "Zoom / Fit Width");
+  zoomSelect.title = t("缩放", "Zoom");
   const zoomOptions: [string, string][] = [
     ["75", "75%"],
     ["90", "90%"],
@@ -228,8 +219,7 @@ export function mountMenubar(container: HTMLElement, opts: MenubarOptions): Menu
   langBtn.type = "button";
   langBtn.className = "lmdoc-menubar-icon-btn";
   langBtn.textContent = getLocale() === "en-US" ? "中文" : "EN";
-  langBtn.title =
-    getLocale() === "en-US" ? "切换界面语言为简体中文" : "Switch interface language to English";
+  langBtn.title = getLocale() === "en-US" ? "切换为中文" : "Switch to English";
   langBtn.setAttribute("aria-label", langBtn.title);
   langBtn.onclick = () => opts.onToggleLocale?.();
 
@@ -242,7 +232,7 @@ export function mountMenubar(container: HTMLElement, opts: MenubarOptions): Menu
   schemeBtn.type = "button";
   schemeBtn.className = "lmdoc-menubar-icon-btn lmdoc-scheme-btn";
   schemeBtn.innerHTML = MOON_ICON;
-  schemeBtn.title = t("切换到深色模式", "Switch to Dark Mode");
+  schemeBtn.title = t("深色模式", "Dark Mode");
   schemeBtn.setAttribute("aria-label", schemeBtn.title);
   schemeBtn.onclick = () => opts.onToggleColorScheme();
 
@@ -251,7 +241,7 @@ export function mountMenubar(container: HTMLElement, opts: MenubarOptions): Menu
 
   return {
     setDocTitle(title: string, dirty = false) {
-      titleEl.textContent = `${title || t("未命名文档", "Untitled Document")}${dirty ? " •" : ""}`;
+      titleEl.textContent = `${title || t("未命名文档", "Untitled")}${dirty ? " •" : ""}`;
     },
     setZoomLabel(setting: ZoomSetting) {
       zoomSelect.value = setting === "fit" ? "fit" : String(setting);
@@ -265,10 +255,7 @@ export function mountMenubar(container: HTMLElement, opts: MenubarOptions): Menu
     },
     setColorScheme(scheme: ColorScheme) {
       schemeBtn.innerHTML = scheme === "dark" ? SUN_ICON : MOON_ICON;
-      const tip =
-        scheme === "dark"
-          ? t("切换到浅色模式", "Switch to Light Mode")
-          : t("切换到深色模式", "Switch to Dark Mode");
+      const tip = scheme === "dark" ? t("浅色模式", "Light Mode") : t("深色模式", "Dark Mode");
       schemeBtn.title = tip;
       schemeBtn.setAttribute("aria-label", tip);
       schemeBtn.classList.toggle("is-active", scheme === "dark");

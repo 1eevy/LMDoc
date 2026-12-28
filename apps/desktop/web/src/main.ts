@@ -252,6 +252,12 @@ function sanitizeBaseName(raw: string): string {
   return cleaned || t("LMDoc_文档", "LMDoc_Document");
 }
 
+function basenameOf(filePath?: string | null): string {
+  if (!filePath) return "";
+  const parts = filePath.split(/[\\/]/);
+  return parts[parts.length - 1] || filePath;
+}
+
 function deriveDocTitle(view: EditorView): string {
   let headingText = "";
   view.state.doc.forEach((node) => {
@@ -259,7 +265,7 @@ function deriveDocTitle(view: EditorView): string {
       headingText = node.textContent.trim();
     }
   });
-  return headingText || currentDocName || t("未命名文档", "Untitled Document");
+  return headingText || currentDocName || t("未命名文档", "Untitled");
 }
 
 function syncDocTitle(view: EditorView): void {
@@ -276,36 +282,28 @@ function updateStatusBar(view: EditorView): void {
     const raw = mdEl?.value ?? "";
     const charCount = raw.replace(/\s+/g, "").length;
     const lineCount = raw ? raw.split("\n").length : 1;
-    const fileHint = currentMarkdownPath
-      ? isDirty
-        ? t("原 MD 已修改（⌘/Ctrl+S 保存）", "Source MD modified (⌘/Ctrl+S to save)")
-        : t("已与原 MD 同步", "Synced with source MD")
-      : t("Markdown 源码模式", "Markdown Source Mode");
-    statusEl.textContent = t(
-      `字数 ${charCount} ｜ 行数 ${lineCount} ｜ ${fileHint}`,
-      `${charCount} chars | ${lineCount} lines | ${fileHint}`
-    );
+    const parts = [t(`${charCount} 字`, `${charCount} chars`), t(`${lineCount} 行`, `${lineCount} lines`)];
+    if (currentMarkdownPath && isDirty) parts.push(t("未保存", "Unsaved"));
+    statusEl.textContent = parts.join(" · ");
   } else {
     const charCount = view.state.doc.textContent.replace(/\s+/g, "").length;
-    const readMins = Math.max(1, Math.ceil(charCount / 400));
     let mathCount = 0;
     let tableCount = 0;
     view.state.doc.descendants((node) => {
       if (node.type.name === "math_inline" || node.type.name === "math_block") mathCount++;
       if (node.type.name === "table") tableCount++;
     });
-    const themeDisplay = localizeThemeName(currentThemeBundle.spec.id, currentThemeBundle.spec.name);
-    statusEl.textContent = t(
-      `字数 ${charCount}（约 ${readMins} 分钟）｜ 公式 ${mathCount} ｜ 表格 ${tableCount} ｜ 约 ${totalPages} 页 ｜ 主题：${themeDisplay}`,
-      `${charCount} chars (~${readMins} min) | ${mathCount} math | ${tableCount} tables | ~${totalPages} pg | Theme: ${themeDisplay}`
-    );
+    const parts = [t(`${charCount} 字`, `${charCount} chars`), t(`${totalPages} 页`, `${totalPages} pg`)];
+    if (mathCount > 0) parts.push(t(`${mathCount} 公式`, `${mathCount} math`));
+    if (tableCount > 0) parts.push(t(`${tableCount} 表格`, `${tableCount} tables`));
+    statusEl.textContent = parts.join(" · ");
   }
   const zoomLabel = document.getElementById("zoom-val-label");
   if (zoomLabel) {
     zoomLabel.textContent =
       currentZoom === "fit"
         ? currentMode === "wysiwyg"
-          ? t(`全宽 ${Math.round(currentFitScale * 100)}%`, `Fit ${Math.round(currentFitScale * 100)}%`)
+          ? `${Math.round(currentFitScale * 100)}%`
           : t("全宽", "Fit")
         : `${currentZoom}%`;
   }
@@ -361,18 +359,16 @@ function updateOutline(view: EditorView): void {
 
 function formatCleanStatsSummary(stats: CleanStats | null): string | null {
   if (!stats) return null;
-  const trackLabel = stats.used_html_track
-    ? t("网页划选 HTML 轨", "HTML track")
-    : t("Markdown 原生轨", "Markdown track");
-  const parts: string[] = [trackLabel];
-  if (stats.extracted_katex_nodes > 0) parts.push(t(`还原公式 ${stats.extracted_katex_nodes}`, `KaTeX ${stats.extracted_katex_nodes}`));
-  if (stats.stripped_citations > 0) parts.push(t(`去角标 ${stats.stripped_citations}`, `citations -${stats.stripped_citations}`));
-  if (stats.stripped_pleasantry_lines > 0) parts.push(t(`去客套 ${stats.stripped_pleasantry_lines}`, `filler -${stats.stripped_pleasantry_lines}`));
-  if (stats.normalized_math_delimiters > 0) parts.push(t(`公式规范 ${stats.normalized_math_delimiters}`, `math norm ${stats.normalized_math_delimiters}`));
-  if (stats.absorbed_captions > 0) parts.push(t(`吸纳题注 ${stats.absorbed_captions}`, `captions ${stats.absorbed_captions}`));
-  if ((stats.cleaned_inline_codes ?? 0) > 0) parts.push(t(`清理伪代码 ${stats.cleaned_inline_codes}`, `code cleaned ${stats.cleaned_inline_codes}`));
+  const parts: string[] = [];
+  if (stats.extracted_katex_nodes > 0) parts.push(t(`公式 ${stats.extracted_katex_nodes}`, `${stats.extracted_katex_nodes} math`));
+  if (stats.stripped_citations > 0) parts.push(t(`去角标 ${stats.stripped_citations}`, `-${stats.stripped_citations} citations`));
+  if (stats.stripped_pleasantry_lines > 0) parts.push(t(`去客套 ${stats.stripped_pleasantry_lines}`, `-${stats.stripped_pleasantry_lines} filler`));
+  if (stats.normalized_math_delimiters > 0) parts.push(t(`规范公式 ${stats.normalized_math_delimiters}`, `${stats.normalized_math_delimiters} math fixed`));
+  if (stats.absorbed_captions > 0) parts.push(t(`题注 ${stats.absorbed_captions}`, `${stats.absorbed_captions} captions`));
+  if ((stats.cleaned_inline_codes ?? 0) > 0) parts.push(t(`伪代码 ${stats.cleaned_inline_codes}`, `${stats.cleaned_inline_codes} code`));
   if (stats.converted_mermaid_blocks > 0) parts.push(`Mermaid ${stats.converted_mermaid_blocks}`);
-  return t(`清洗完成：${parts.join(" · ")}`, `Cleaned: ${parts.join(" · ")}`);
+  if (parts.length === 0) return t("已清洗", "Cleaned");
+  return t(`已清洗：${parts.join(" · ")}`, `Cleaned: ${parts.join(" · ")}`);
 }
 
 function applyColorScheme(scheme: ColorScheme): void {
@@ -655,17 +651,6 @@ async function switchEditorMode(mode: EditorMode, view: EditorView): Promise<voi
           setScrollRatio(mdEl, savedRatio);
         });
       });
-      showToast(
-        currentMarkdownPath
-          ? t(
-              "已切换至 Markdown 源码模式（修改可直接保存回原 MD 文件，精排调整不会覆盖源码）",
-              "Switched to Markdown source mode (changes save directly to the original .md file)"
-            )
-          : t(
-              "已切换至 Markdown 源码模式（顶部已切换为 Markdown 专用工具栏）",
-              "Switched to Markdown source mode"
-            )
-      );
     } else {
       const savedRatio = getScrollRatio(mdEl);
       if (currentMarkdownPath && mdEl) {
@@ -691,12 +676,6 @@ async function switchEditorMode(mode: EditorMode, view: EditorView): Promise<voi
       window.setTimeout(() => {
         if (currentMode === "wysiwyg") setScrollRatio(canvas, savedRatio);
       }, 120);
-      showToast(
-        t(
-          "已同步至 Word A4 精排视图（精排修改仅用于导出 Word）",
-          "Synced to Word A4 WYSIWYG view (layout edits apply to Word/PDF export)"
-        )
-      );
     }
   } catch (err) {
     showToast(t(`切换模式失败：${String(err)}`, `Mode switch failed: ${String(err)}`), 4500);
@@ -827,7 +806,8 @@ async function runCleanAndApply(
   plain: string,
   html: string | null,
   replaceWhole: boolean,
-  sourceName?: string
+  sourceName?: string,
+  silentToast = false
 ): Promise<void> {
   const epoch = ++cleanEpoch;
   let resp: CleanPasteResponse;
@@ -838,7 +818,7 @@ async function runCleanAndApply(
       options: cleanOptions,
     });
   } catch (err) {
-    showToast(t(`文本清洗失败：${String(err)}`, `Clean failed: ${String(err)}`), 4500);
+    showToast(t(`清洗失败：${String(err)}`, `Clean failed: ${String(err)}`), 4500);
     return;
   }
   if (epoch !== cleanEpoch) return;
@@ -857,8 +837,10 @@ async function runCleanAndApply(
       if (currentMarkdownPath) currentMarkdownSource = mdEl.value;
       scheduleMarkdownAutosave(mdEl.value);
       updateStatusBar(view);
-      const summary = formatCleanStatsSummary(stats);
-      if (summary) showToast(summary, 4000);
+      if (!silentToast) {
+        const summary = formatCleanStatsSummary(stats);
+        if (summary) showToast(summary, 2800);
+      }
       return;
     }
   }
@@ -887,8 +869,10 @@ async function runCleanAndApply(
       updateStatusBar(view);
     }
   }
-  const summary = formatCleanStatsSummary(stats);
-  if (summary) showToast(summary, 4000);
+  if (!silentToast) {
+    const summary = formatCleanStatsSummary(stats);
+    if (summary) showToast(summary, 2800);
+  }
 }
 
 function createNewDocument(view: EditorView): void {
@@ -925,11 +909,8 @@ function createNewDocument(view: EditorView): void {
   } else {
     view.focus();
   }
-  showToast(
-    backedUp
-      ? t("已新建空白文档（原文档已暂存至本地草稿）", "Created blank document (previous draft saved locally)")
-      : t("已新建空白文档", "Created blank document")
-  );
+  void backedUp;
+  showToast(t("已新建文档", "New document"), 2000);
 }
 
 function loadDemoDocument(view: EditorView): void {
@@ -946,7 +927,7 @@ function loadDemoDocument(view: EditorView): void {
     const mdEl = document.getElementById("md-editor") as HTMLTextAreaElement | null;
     if (mdEl) mdEl.value = astToMarkdown(DEMO_AST);
   }
-  showToast(t("已加载内置演示文档", "Loaded built-in demo document"));
+  showToast(t("已加载演示文档", "Demo loaded"), 2000);
 }
 
 function pickLocalFile(accept: string, onRead: (filename: string, text: string) => void): void {
@@ -979,20 +960,14 @@ async function applyOpenedTextFile(
   lastRawHtml = isHtml ? text : null;
   currentMarkdownPath = isEditableMd && diskPath ? diskPath : null;
   currentMarkdownSource = isEditableMd && diskPath ? text : null;
-  await runCleanAndApply(view, text, isHtml ? text : null, true, base);
+  await runCleanAndApply(view, text, isHtml ? text : null, true, base, true);
   if (currentMarkdownPath) {
     isDirty = false;
     syncDocTitle(view);
     const mdEl = document.getElementById("md-editor") as HTMLTextAreaElement | null;
     if (mdEl) mdEl.value = currentMarkdownSource ?? text;
-    showToast(
-      t(
-        `已打开：${filename}（切换到 Markdown 模式可编辑并保存回原文件）`,
-        `Opened: ${filename} (switch to Markdown mode to edit and save directly)`
-      ),
-      4200
-    );
   }
+  showToast(t(`已打开：${filename}`, `Opened: ${filename}`), 2600);
 }
 
 async function importMarkdownFile(view: EditorView): Promise<void> {
@@ -1053,22 +1028,22 @@ async function saveTextDeliverable(
 ): Promise<{ saved: boolean; path?: string | null }> {
   const resp = await invoke<SaveTextResponse>("save_text_file", { filename, content });
   if (resp.cancelled) {
-    showToast(t("已取消保存", "Save cancelled"));
     return { saved: false };
   }
-  showToast(t(`已保存到：${resp.path ?? filename}`, `Saved to: ${resp.path ?? filename}`), 4000);
+  const savedName = basenameOf(resp.path) || filename;
+  showToast(t(`已保存：${savedName}`, `Saved: ${savedName}`), 2800);
   return { saved: true, path: resp.path ?? null };
 }
 
 async function alignWysiwygWithMarkdown(view: EditorView): Promise<void> {
   if (currentMode !== "wysiwyg") {
-    showToast(t("当前已在 Markdown 源码模式", "Already in Markdown source mode"));
+    showToast(t("已在 Markdown 模式", "Already in Markdown mode"), 2000);
     return;
   }
   const mdEl = document.getElementById("md-editor") as HTMLTextAreaElement | null;
   const sourceMd = currentMarkdownSource ?? (mdEl && mdEl.value.length > 0 ? mdEl.value : null);
   if (sourceMd === null) {
-    showToast(t("当前尚无对应的 Markdown 源码基线可对齐", "No Markdown baseline available to sync"), 3500);
+    showToast(t("无可对齐的 Markdown 源码", "No Markdown source to sync"), 2400);
     return;
   }
   try {
@@ -1081,24 +1056,15 @@ async function alignWysiwygWithMarkdown(view: EditorView): Promise<void> {
     await applyTheme(currentThemeId, view);
     syncDocTitle(view);
     updateStatusBar(view);
-    showToast(
-      t("已放弃精排修改，重新与 Markdown 源码对齐", "Discarded WYSIWYG edits and synced from Markdown"),
-      3500
-    );
+    showToast(t("已与 Markdown 对齐", "Synced with Markdown"), 2400);
   } catch (err) {
-    showToast(t(`对齐 Markdown 失败：${String(err)}`, `Sync from Markdown failed: ${String(err)}`), 4500);
+    showToast(t(`对齐失败：${String(err)}`, `Sync failed: ${String(err)}`), 4500);
   }
 }
 
 async function saveMarkdownChanges(view: EditorView): Promise<void> {
   if (currentMode !== "markdown") {
-    showToast(
-      t(
-        "精排模式的修改仅用于导出 Word/PDF；如需编辑并保存原 MD 文件，请切换到「Markdown」模式",
-        "WYSIWYG edits apply to Word/PDF export only; switch to Markdown mode to edit and save .md"
-      ),
-      4200
-    );
+    showToast(t("请先切换至 Markdown 模式再保存 .md", "Switch to Markdown mode to save .md"), 3000);
     return;
   }
   const mdEl = document.getElementById("md-editor") as HTMLTextAreaElement | null;
@@ -1273,9 +1239,7 @@ async function pasteFromClipboardAndClean(view: EditorView): Promise<void> {
     }
 
     if (!plain.trim() && !html?.trim()) {
-      showToast(
-        t("剪贴板为空，请先复制网页、大模型内容或截图", "Clipboard is empty — copy web, LLM content, or an image first")
-      );
+      showToast(t("剪贴板为空", "Clipboard is empty"), 2000);
       return;
     }
 
@@ -1283,9 +1247,7 @@ async function pasteFromClipboardAndClean(view: EditorView): Promise<void> {
     lastRawHtml = html;
     await runCleanAndApply(view, plain, html, replaceFullOnPaste);
   } catch {
-    showToast(
-      t("请直接在编辑区按 ⌘/Ctrl+V 粘贴（系统限制直接读取剪贴板）", "Press ⌘/Ctrl+V directly in the editor to paste")
-    );
+    showToast(t("请按 ⌘/Ctrl+V 粘贴", "Press ⌘/Ctrl+V to paste"), 2400);
     view.focus();
   }
 }
@@ -1342,16 +1304,12 @@ async function insertImageFilesAt(
   }
   view.dispatch(tr);
   view.focus();
+  void names;
   showToast(
     nodes.length === 1
-      ? t(
-          `已插入图片：${names[0]}（已写入本地缓存，导出 Word 时自动内嵌）`,
-          `Inserted image: ${names[0]} (cached locally for Word export)`
-        )
-      : t(
-          `已插入 ${nodes.length} 张图片（已写入本地缓存，导出 Word 时自动内嵌）`,
-          `Inserted ${nodes.length} images (cached locally for Word export)`
-        )
+      ? t("已插入图片", "Image inserted")
+      : t(`已插入 ${nodes.length} 张图片`, `Inserted ${nodes.length} images`),
+    2200
   );
 }
 
@@ -1390,17 +1348,14 @@ function insertRemoteImage(view: EditorView): void {
       : "";
 
   openInputModal({
-    title: t("插入网络图片链接", "Insert Remote Image URL"),
-    placeholder: t("输入图片 URL（支持 https:// 或图床直链）", "Enter image URL (https://...)"),
+    title: t("插入网络图片", "Insert Image URL"),
+    placeholder: "https://...",
     confirmLabel: t("插入", "Insert"),
     onConfirm: (raw) => {
       const url = raw.trim();
       if (!url) return;
       if (!/^https?:\/\/\S+$/i.test(url)) {
-        showToast(
-          t("请输入有效的网络图片链接（以 http:// 或 https:// 开头）", "Enter a valid http:// or https:// image URL"),
-          3600
-        );
+        showToast(t("请输入有效的图片链接", "Enter a valid image URL"), 2600);
         return;
       }
       const defaultAlt = deriveAltFromImageUrl(url);
@@ -1412,12 +1367,7 @@ function insertRemoteImage(view: EditorView): void {
         if (currentMarkdownPath) currentMarkdownSource = mdEl.value;
         scheduleMarkdownAutosave(mdEl.value);
         updateStatusBar(view);
-        showToast(
-          t(
-            "已插入网络图片链接（切换精排视图自动渲染，导出 Word 自动内嵌）",
-            "Inserted image URL (renders in WYSIWYG and embeds on Word export)"
-          )
-        );
+        showToast(t("已插入图片", "Image inserted"), 2200);
         return;
       }
       const fig = lmdocSchema.nodes.figure.create({
@@ -1431,7 +1381,7 @@ function insertRemoteImage(view: EditorView): void {
       });
       view.dispatch(view.state.tr.replaceSelectionWith(fig).scrollIntoView());
       view.focus();
-      showToast(t("已插入网络图片（导出 Word 时自动下载内嵌）", "Inserted remote image (auto-embedded on Word export)"));
+      showToast(t("已插入图片", "Image inserted"), 2200);
     },
   });
 }
@@ -1482,10 +1432,7 @@ function checkDraftRecovery(view: EditorView): void {
       if (typeof parsedMd.markdown === "string" && parsedMd.markdown.trim().length > 0) {
         const title = parsedMd.title || t("未命名 Markdown 草稿", "Untitled Markdown Draft");
         if (textEl) {
-          textEl.textContent = t(
-            `检测到上次本地自动保存草稿：「${title}」（Markdown）`,
-            `Autosaved local draft found: "${title}" (Markdown)`
-          );
+          textEl.textContent = t(`发现未保存草稿：${title}`, `Unsaved draft: ${title}`);
         }
         banner.style.display = "flex";
         restoreBtn.onclick = async () => {
@@ -1496,7 +1443,7 @@ function checkDraftRecovery(view: EditorView): void {
           await syncMarkdownIntoEditor(view);
           if (parsedMd.theme_id) void applyTheme(parsedMd.theme_id, view);
           banner.style.display = "none";
-          showToast(t(`已恢复 Markdown 草稿：${title}`, `Restored Markdown draft: ${title}`));
+          showToast(t("已恢复草稿", "Draft restored"), 2200);
         };
         dismissBtn.onclick = () => {
           banner.style.display = "none";
@@ -1510,12 +1457,9 @@ function checkDraftRecovery(view: EditorView): void {
     if (!raw) return;
     const parsed = JSON.parse(raw) as LmDocAst;
     if (parsed?.type !== "doc" || !Array.isArray(parsed.content) || parsed.content.length === 0) return;
-    const title = parsed.meta?.title || t("未命名草稿", "Untitled Draft");
+    const title = parsed.meta?.title || t("未命名草稿", "Untitled");
     if (textEl) {
-      textEl.textContent = t(
-        `检测到上次本地自动保存草稿：「${title}」`,
-        `Autosaved local draft found: "${title}"`
-      );
+      textEl.textContent = t(`发现未保存草稿：${title}`, `Unsaved draft: ${title}`);
     }
     banner.style.display = "flex";
     restoreBtn.onclick = async () => {
@@ -1529,7 +1473,7 @@ function checkDraftRecovery(view: EditorView): void {
         void applyTheme(healed.meta.theme_id, view);
       }
       banner.style.display = "none";
-      showToast(t(`已恢复草稿：${title}`, `Restored draft: ${title}`));
+      showToast(t("已恢复草稿", "Draft restored"), 2200);
     };
     dismissBtn.onclick = () => {
       banner.style.display = "none";
@@ -1579,7 +1523,7 @@ interface ExportPdfResponse {
 async function runExportPdf(view: EditorView): Promise<void> {
   if (currentMode === "markdown") await syncMarkdownIntoEditor(view);
   try {
-    showToast(t("正在生成独立 PDF…", "Generating standalone PDF…"), 2200);
+    showToast(t("正在导出 PDF…", "Exporting PDF…"), 2000);
     const base = sanitizeBaseName(deriveDocTitle(view));
     const html = await buildSelfContainedHtmlForExport(view);
     const resp = await invoke<ExportPdfResponse>("export_pdf", {
@@ -1587,14 +1531,11 @@ async function runExportPdf(view: EditorView): Promise<void> {
       presetId: currentThemeId,
       outputPath: `${base}.pdf`,
     });
-    if (resp.cancelled) {
-      showToast(t("已取消 PDF 导出", "PDF export cancelled"));
-      return;
-    }
-    const engine = resp.pdf_backend ? ` (${resp.pdf_backend})` : "";
-    showToast(t(`PDF 导出成功：${resp.pdf_path ?? ""}${engine}`, `PDF exported: ${resp.pdf_path ?? ""}${engine}`), 4500);
+    if (resp.cancelled) return;
+    const savedName = basenameOf(resp.pdf_path) || `${base}.pdf`;
+    showToast(t(`已保存：${savedName}`, `Saved: ${savedName}`), 2800);
   } catch (err) {
-    showToast(t(`PDF 导出失败：${String(err)}`, `PDF export failed: ${String(err)}`), 5500);
+    showToast(t(`PDF 导出失败：${String(err)}`, `PDF export failed: ${String(err)}`), 5000);
   }
 }
 
@@ -1606,7 +1547,7 @@ async function runNativePrint(view: EditorView): Promise<void> {
     try {
       window.print();
     } catch {
-      showToast(t(`打开系统打印失败：${String(err)}`, `System print failed: ${String(err)}`), 4500);
+      showToast(t(`打印失败：${String(err)}`, `Print failed: ${String(err)}`), 4000);
     }
   }
 }
@@ -1635,10 +1576,7 @@ async function runExport(view: EditorView): Promise<void> {
   });
   await hydrateRenderedMermaidPngs(view, ast);
   if (hasRemoteImages(ast.content)) {
-    showToast(
-      t("正在下载并内嵌远程图片，生成 Word…", "Fetching & embedding remote images for Word export…"),
-      2600
-    );
+    showToast(t("正在导出 Word…", "Exporting Word…"), 2000);
   }
 
   const baseDir = currentMarkdownPath
@@ -1653,11 +1591,9 @@ async function runExport(view: EditorView): Promise<void> {
       outputPath: `${base}.docx`,
       baseDir,
     });
-    if (resp.cancelled) {
-      showToast(t("已取消导出", "Export cancelled"));
-      return;
-    }
-    showToast(t(`导出成功：${resp.docx_path ?? ""}`, `Exported: ${resp.docx_path ?? ""}`), 4500);
+    if (resp.cancelled) return;
+    const savedName = basenameOf(resp.docx_path) || `${base}.docx`;
+    showToast(t(`已保存：${savedName}`, `Saved: ${savedName}`), 2800);
   } catch (err) {
     showToast(t(`导出失败：${String(err)}`, `Export failed: ${String(err)}`), 5000);
   }
@@ -1815,28 +1751,27 @@ function setupMenubar(container: HTMLElement, view: EditorView): MenubarControll
     },
     onToggleColorScheme: () => applyColorScheme(currentColorScheme === "dark" ? "light" : "dark"),
     onToggleLocale: () => {
-      const next = toggleLocale();
-      showToast(next === "en-US" ? "Switched UI to English" : "界面语言已切换为简体中文", 2400);
+      toggleLocale();
     },
     groups: [
       {
         id: "file",
         label: t("文件", "File"),
         items: [
-          { label: t("新建空白文档", "New Blank Document"), shortcut: "⌘/Ctrl+N", run: () => createNewDocument(view) },
-          { label: t("打开 / 导入 Markdown (.md, .txt)", "Open / Import Markdown (.md, .txt)"), shortcut: "⌘/Ctrl+O", run: () => void importMarkdownFile(view) },
-          { label: t("保存 Markdown 修改到原文件 (.md)", "Save Markdown to File (.md)"), shortcut: "⌘/Ctrl+S", run: () => void saveMarkdownChanges(view) },
-          { label: t("放弃精排修改，对齐 Markdown", "Discard WYSIWYG Edits & Sync MD"), run: () => void alignWysiwygWithMarkdown(view) },
-          { label: t("打开 LMDoc 项目 (.lmdoc.json)", "Open LMDoc Project (.lmdoc.json)"), run: () => openProjectFile(view) },
-          { label: t("保存 LMDoc 项目 (.lmdoc.json)", "Save LMDoc Project (.lmdoc.json)"), run: () => void saveProjectFile(view) },
+          { label: t("新建", "New"), shortcut: "⌘/Ctrl+N", run: () => createNewDocument(view) },
+          { label: t("打开 Markdown…", "Open Markdown…"), shortcut: "⌘/Ctrl+O", run: () => void importMarkdownFile(view) },
+          { label: t("保存 Markdown", "Save Markdown"), shortcut: "⌘/Ctrl+S", run: () => void saveMarkdownChanges(view) },
+          { label: t("对齐 Markdown", "Sync from Markdown"), run: () => void alignWysiwygWithMarkdown(view) },
+          { label: t("打开项目…", "Open Project…"), run: () => openProjectFile(view) },
+          { label: t("保存项目", "Save Project"), run: () => void saveProjectFile(view) },
           { divider: true },
-          { label: t("导出原生 Word (.docx)", "Export Native Word (.docx)"), shortcut: "⌘/Ctrl+⇧+E", run: () => void runExport(view) },
-          { label: t("导出独立 PDF (.pdf)", "Export Standalone PDF (.pdf)"), shortcut: "⌘/Ctrl+⇧+P", run: () => void runExportPdf(view) },
-          { label: t("导出清洗后 Markdown (.md)", "Export Cleaned Markdown (.md)"), run: () => void exportMarkdownFile(view) },
-          { label: t("导出独立网页 (.html)", "Export Standalone HTML (.html)"), run: () => void exportHtmlFile(view) },
+          { label: t("导出 Word (.docx)", "Export Word (.docx)"), shortcut: "⌘/Ctrl+⇧+E", run: () => void runExport(view) },
+          { label: t("导出 PDF (.pdf)", "Export PDF (.pdf)"), shortcut: "⌘/Ctrl+⇧+P", run: () => void runExportPdf(view) },
+          { label: t("导出 Markdown (.md)", "Export Markdown (.md)"), run: () => void exportMarkdownFile(view) },
+          { label: t("导出 HTML (.html)", "Export HTML (.html)"), run: () => void exportHtmlFile(view) },
           { divider: true },
-          { label: t("加载内置演示文档", "Load Demo Document"), run: () => loadDemoDocument(view) },
-          { label: t("打印 / 系统另存 PDF", "Print / System Save as PDF"), shortcut: "⌘/Ctrl+P", run: () => void runNativePrint(view) },
+          { label: t("演示文档", "Demo Document"), run: () => loadDemoDocument(view) },
+          { label: t("打印", "Print"), shortcut: "⌘/Ctrl+P", run: () => void runNativePrint(view) },
         ],
       },
       {
@@ -1873,8 +1808,7 @@ function setupMenubar(container: HTMLElement, view: EditorView): MenubarControll
           { label: t("查找…", "Find…"), shortcut: "⌘/Ctrl+F", run: () => findReplaceCtrl?.open(false) },
           { label: t("查找与替换…", "Find & Replace…"), shortcut: "⌘/Ctrl+H", run: () => findReplaceCtrl?.open(true) },
           { divider: true },
-          { label: t("从剪贴板粘贴并清洗", "Paste & Clean from Clipboard"), run: () => void pasteFromClipboardAndClean(view) },
-          { label: t("清空当前文档", "Clear Document"), run: () => createNewDocument(view) },
+          { label: t("粘贴清洗", "Paste & Clean"), run: () => void pasteFromClipboardAndClean(view) },
         ],
       },
       {
@@ -1882,66 +1816,66 @@ function setupMenubar(container: HTMLElement, view: EditorView): MenubarControll
         label: t("清洗", "Clean"),
         items: [
           {
-            label: t("剥离联网引用角标", "Strip Web Citation Footnotes"),
+            label: t("去除引用角标", "Strip Citations"),
             checked: () => cleanOptions.strip_web_citations,
             run: () => toggleCleanOption("strip_web_citations", view),
           },
           {
-            label: t("去除首尾 AI 客套话", "Strip AI Pleasantries"),
+            label: t("去除 AI 客套", "Strip AI Filler"),
             checked: () => cleanOptions.strip_ai_pleasantries,
             run: () => toggleCleanOption("strip_ai_pleasantries", view),
           },
           {
-            label: t("剥离 <think> 思考块", "Strip <think> Reasoning Blocks"),
+            label: t("去除思考块", "Strip <think> Blocks"),
             checked: () => cleanOptions.strip_thinking_blocks,
             run: () => toggleCleanOption("strip_thinking_blocks", view),
           },
           {
-            label: t("Emoji 列表转规范符号", "Normalize Emoji Bullets"),
+            label: t("规范 Emoji 列表", "Normalize Emoji Lists"),
             checked: () => cleanOptions.normalize_emoji_bullets,
             run: () => toggleCleanOption("normalize_emoji_bullets", view),
           },
           {
-            label: t("剥离标题硬编码序号", "Strip Hardcoded Heading Numbers"),
+            label: t("去除标题序号", "Strip Heading Numbers"),
             checked: () => cleanOptions.strip_heading_numbers,
             run: () => toggleCleanOption("strip_heading_numbers", view),
           },
           {
-            label: t("自动吸纳图注 / 表注", "Auto-Absorb Figure / Table Captions"),
+            label: t("吸纳图注表注", "Absorb Captions"),
             checked: () => cleanOptions.absorb_captions,
             run: () => toggleCleanOption("absorb_captions", view),
           },
           {
-            label: t("清理正文伪代码反引号", "Clean Spurious Inline Code Backticks"),
+            label: t("清理伪代码", "Clean Inline Code"),
             checked: () => cleanOptions.clean_inline_code,
             run: () => toggleCleanOption("clean_inline_code", view),
           },
           {
-            label: t("Mermaid 自动转图形", "Render Mermaid Diagrams"),
+            label: t("渲染 Mermaid", "Render Mermaid"),
             checked: () => cleanOptions.convert_mermaid_blocks,
             run: () => toggleCleanOption("convert_mermaid_blocks", view),
           },
           { divider: true },
           {
-            label: t("粘贴时整篇替换重排", "Replace Full Document on Paste"),
+            label: t("粘贴替换全文", "Replace Document on Paste"),
             checked: () => replaceFullOnPaste,
             run: () => {
               replaceFullOnPaste = !replaceFullOnPaste;
             },
           },
           {
-            label: t("按当前策略重新清洗原文", "Re-clean Original Input"),
+            label: t("重新清洗", "Re-clean"),
             run: () => {
               if (!lastRawPaste) {
-                showToast(t("暂无原始粘贴/导入文本可重洗", "No captured raw paste/import to re-clean"));
+                showToast(t("无可重洗的原始文本", "No raw text to re-clean"), 2200);
                 return;
               }
               void runCleanAndApply(view, lastRawPaste, lastRawHtml, true);
             },
           },
           {
-            label: t("回看原始粘贴文本", "Inspect Raw Pasted Text"),
-            run: () => openRawTextModal(t("原始粘贴 / 导入文本", "Raw Pasted / Imported Text"), lastRawPaste),
+            label: t("查看原文", "View Raw Text"),
+            run: () => openRawTextModal(t("原始文本", "Raw Text"), lastRawPaste),
           },
         ],
       },
@@ -1950,7 +1884,7 @@ function setupMenubar(container: HTMLElement, view: EditorView): MenubarControll
         label: t("格式", "Format"),
         items: [
           {
-            label: t("正文段落", "Normal Paragraph"),
+            label: t("正文", "Normal"),
             shortcut: "⌘/Ctrl+Alt+0",
             run: () => {
               if (currentMode === "markdown") {
@@ -1962,7 +1896,7 @@ function setupMenubar(container: HTMLElement, view: EditorView): MenubarControll
             },
           },
           {
-            label: t("一级标题 (H1)", "Heading 1 (H1)"),
+            label: t("标题 1", "Heading 1"),
             shortcut: "⌘/Ctrl+Alt+1",
             run: () => {
               if (currentMode === "markdown") {
@@ -1974,7 +1908,7 @@ function setupMenubar(container: HTMLElement, view: EditorView): MenubarControll
             },
           },
           {
-            label: t("二级标题 (H2)", "Heading 2 (H2)"),
+            label: t("标题 2", "Heading 2"),
             shortcut: "⌘/Ctrl+Alt+2",
             run: () => {
               if (currentMode === "markdown") {
@@ -1986,7 +1920,7 @@ function setupMenubar(container: HTMLElement, view: EditorView): MenubarControll
             },
           },
           {
-            label: t("三级标题 (H3)", "Heading 3 (H3)"),
+            label: t("标题 3", "Heading 3"),
             shortcut: "⌘/Ctrl+Alt+3",
             run: () => {
               if (currentMode === "markdown") {
@@ -1998,7 +1932,7 @@ function setupMenubar(container: HTMLElement, view: EditorView): MenubarControll
             },
           },
           {
-            label: t("四级标题 (H4)", "Heading 4 (H4)"),
+            label: t("标题 4", "Heading 4"),
             shortcut: "⌘/Ctrl+Alt+4",
             run: () => {
               if (currentMode === "markdown") {
@@ -2059,7 +1993,7 @@ function setupMenubar(container: HTMLElement, view: EditorView): MenubarControll
             },
           },
           {
-            label: t("高亮标记", "Highlight"),
+            label: t("高亮", "Highlight"),
             shortcut: "⌘/Ctrl+⇧+H",
             run: () => {
               if (currentMode === "markdown") {
@@ -2071,10 +2005,10 @@ function setupMenubar(container: HTMLElement, view: EditorView): MenubarControll
             },
           },
           {
-            label: t("清除行内格式", "Clear Inline Formatting"),
+            label: t("清除格式", "Clear Formatting"),
             run: () => {
               if (currentMode === "markdown") {
-                showToast(t("Markdown 源码模式请直接删除标记符号", "Remove Markdown delimiters directly in source mode"));
+                showToast(t("源码模式请直接删除标记符号", "Remove syntax directly in source mode"), 2400);
                 return;
               }
               clearInlineFormatting(view);
@@ -2087,7 +2021,7 @@ function setupMenubar(container: HTMLElement, view: EditorView): MenubarControll
         label: t("插入", "Insert"),
         items: [
           {
-            label: t("3×3 三线表", "3×3 Table"),
+            label: t("表格", "Table"),
             run: () => {
               if (currentMode === "markdown") {
                 const mdEl = document.getElementById("md-editor") as HTMLTextAreaElement | null;
@@ -2106,27 +2040,21 @@ function setupMenubar(container: HTMLElement, view: EditorView): MenubarControll
             },
           },
           {
-            label: t("本地图片 (PNG / JPG / WebP)", "Local Image (PNG / JPG / WebP)"),
+            label: t("本地图片", "Local Image"),
             run: () => {
               if (currentMode === "markdown") {
-                showToast(
-                  t(
-                    "本地图片仅支持在精排视图插入（保持单 MD 文件清爽）；Markdown 模式请使用「插入 → 网络图片」或工具栏「网图」",
-                    "Local images are supported in WYSIWYG mode only; use Insert → Remote Image URL in Markdown mode"
-                  ),
-                  4200
-                );
+                showToast(t("请切换至精排视图插入本地图片", "Switch to WYSIWYG to insert local images"), 2600);
                 return;
               }
               insertLocalImage(view);
             },
           },
           {
-            label: t("网络图片 (URL / 图床链接)", "Remote Image (URL)"),
+            label: t("网络图片", "Remote Image"),
             run: () => insertRemoteImage(view),
           },
           {
-            label: t("行内 LaTeX 公式", "Inline LaTeX Formula"),
+            label: t("行内公式", "Inline Formula"),
             run: () => {
               if (currentMode === "markdown") {
                 const mdEl = document.getElementById("md-editor") as HTMLTextAreaElement | null;
@@ -2138,7 +2066,7 @@ function setupMenubar(container: HTMLElement, view: EditorView): MenubarControll
             },
           },
           {
-            label: t("块级 LaTeX 公式", "Display LaTeX Formula"),
+            label: t("块级公式", "Block Formula"),
             run: () => {
               if (currentMode === "markdown") {
                 const mdEl = document.getElementById("md-editor") as HTMLTextAreaElement | null;
@@ -2159,7 +2087,7 @@ $$
             },
           },
           {
-            label: t("Mermaid 流程图", "Mermaid Diagram"),
+            label: t("Mermaid 图", "Mermaid Diagram"),
             run: () => {
               if (currentMode === "markdown") {
                 const mdEl = document.getElementById("md-editor") as HTMLTextAreaElement | null;
@@ -2190,7 +2118,7 @@ $$
             },
           },
           {
-            label: t("块引用", "Blockquote"),
+            label: t("引用", "Blockquote"),
             shortcut: "⌘/Ctrl+⇧+9",
             run: () => {
               if (currentMode === "markdown") {
@@ -2202,7 +2130,7 @@ $$
             },
           },
           {
-            label: t("提示块 (Callout)", "Callout Box"),
+            label: t("提示块", "Callout"),
             run: () => {
               if (currentMode === "markdown") {
                 const mdEl = document.getElementById("md-editor") as HTMLTextAreaElement | null;
@@ -2213,7 +2141,7 @@ $$
             },
           },
           {
-            label: t("超链接", "Hyperlink"),
+            label: t("链接", "Link"),
             shortcut: "⌘/Ctrl+K",
             run: () => {
               if (currentMode === "markdown") {
@@ -2226,7 +2154,7 @@ $$
           },
           { divider: true },
           {
-            label: t("手动分页符", "Page Break"),
+            label: t("分页符", "Page Break"),
             shortcut: "⌘/Ctrl+Enter",
             run: () => {
               if (currentMode === "markdown") {
@@ -2244,20 +2172,20 @@ $$
         label: t("视图", "View"),
         items: () => [
           {
-            label: t("Word A4 精排视图", "Word A4 WYSIWYG View"),
+            label: t("精排视图", "WYSIWYG"),
             shortcut: "⌘/Ctrl+/",
             checked: () => currentMode === "wysiwyg",
             run: () => void switchEditorMode("wysiwyg", view),
           },
           {
-            label: t("Markdown 源码模式", "Markdown Source Mode"),
+            label: t("Markdown 源码", "Markdown Source"),
             shortcut: "⌘/Ctrl+/",
             checked: () => currentMode === "markdown",
             run: () => void switchEditorMode("markdown", view),
           },
           { divider: true },
           {
-            label: t("显示文档章节目录", "Show Document Outline"),
+            label: t("章节目录", "Outline"),
             shortcut: "⌘/Ctrl+\\",
             checked: () => showOutline,
             run: () => {
@@ -2266,51 +2194,48 @@ $$
             },
           },
           {
-            label: t("显示 A4 分页分隔线", "Show A4 Page Breaks"),
+            label: t("分页线", "Page Breaks"),
             checked: () => showPageBreaks,
             run: () => togglePageBreaksVisibility(),
           },
           { divider: true },
-          { label: t("缩放 75%", "Zoom 75%"), checked: () => currentZoom === 75, run: () => applyZoom(75, view) },
-          { label: t("缩放 90%", "Zoom 90%"), checked: () => currentZoom === 90, run: () => applyZoom(90, view) },
-          { label: t("缩放 100%", "Zoom 100%"), checked: () => currentZoom === 100, run: () => applyZoom(100, view) },
-          { label: t("缩放 115%", "Zoom 115%"), checked: () => currentZoom === 115, run: () => applyZoom(115, view) },
-          { label: t("缩放 125%", "Zoom 125%"), checked: () => currentZoom === 125, run: () => applyZoom(125, view) },
-          { label: t("缩放：全宽（占满窗口）", "Zoom: Fit Width"), checked: () => currentZoom === "fit", run: () => applyZoom("fit", view) },
+          { label: "75%", checked: () => currentZoom === 75, run: () => applyZoom(75, view) },
+          { label: "90%", checked: () => currentZoom === 90, run: () => applyZoom(90, view) },
+          { label: "100%", checked: () => currentZoom === 100, run: () => applyZoom(100, view) },
+          { label: "115%", checked: () => currentZoom === 115, run: () => applyZoom(115, view) },
+          { label: "125%", checked: () => currentZoom === 125, run: () => applyZoom(125, view) },
+          { label: t("全宽", "Fit Width"), checked: () => currentZoom === "fit", run: () => applyZoom("fit", view) },
           { divider: true },
           {
-            label: t("深色外观模式", "Dark Appearance"),
+            label: t("深色模式", "Dark Mode"),
             checked: () => currentColorScheme === "dark",
             run: () => applyColorScheme(currentColorScheme === "dark" ? "light" : "dark"),
           },
           { divider: true },
           {
-            label: "界面语言：简体中文",
+            label: "简体中文",
             checked: () => getLocale() === "zh-CN",
             run: () => setLocale("zh-CN"),
           },
           {
-            label: "Language: English",
+            label: "English",
             checked: () => getLocale() === "en-US",
             run: () => setLocale("en-US"),
           },
           { divider: true },
           ...(availableThemes.length > 0
-            ? availableThemes.map((item) => {
-                const name = localizeThemeName(item.spec.id, item.spec.name);
-                return {
-                  label: t(`主题：${name}`, `Theme: ${name}`),
-                  checked: () => currentThemeId === item.spec.id,
-                  run: () => void applyTheme(item.spec.id, view),
-                };
-              })
+            ? availableThemes.map((item) => ({
+                label: localizeThemeName(item.spec.id, item.spec.name),
+                checked: () => currentThemeId === item.spec.id,
+                run: () => void applyTheme(item.spec.id, view),
+              }))
             : [
-                { label: t("主题：学术论文", "Theme: Academic Paper"), checked: () => currentThemeId === "academic", run: () => void applyTheme("academic", view) },
-                { label: t("主题：标准公文", "Theme: Official Document"), checked: () => currentThemeId === "official", run: () => void applyTheme("official", view) },
-                { label: t("主题：技术报告", "Theme: Technical Report"), checked: () => currentThemeId === "tech_report", run: () => void applyTheme("tech_report", view) },
+                { label: t("学术论文", "Academic Paper"), checked: () => currentThemeId === "academic", run: () => void applyTheme("academic", view) },
+                { label: t("标准公文", "Official Document"), checked: () => currentThemeId === "official", run: () => void applyTheme("official", view) },
+                { label: t("技术报告", "Technical Report"), checked: () => currentThemeId === "tech_report", run: () => void applyTheme("tech_report", view) },
               ]),
           { divider: true },
-          { label: t("管理 / 自定义主题…", "Manage / Custom Themes…"), run: () => void openThemeManager(view) },
+          { label: t("管理主题…", "Manage Themes…"), run: () => void openThemeManager(view) },
         ],
       },
     ],
@@ -2405,38 +2330,24 @@ function handleMarkdownTabIndent(ta: HTMLTextAreaElement, outdent: boolean): voi
 }
 
 function applyStaticHtmlI18n(): void {
-  const isMac = document.documentElement.dataset.platform === "macos";
   document.documentElement.lang = getLocale();
-  document.title = t("LMDoc — Word 级 Markdown 精排编辑器", "LMDoc — Word-Grade Markdown Editor");
-
-  const statusHint = document.querySelector<HTMLElement>(".lmdoc-status-hint");
-  if (statusHint) {
-    statusHint.textContent = isMac
-      ? t("⌘V 粘贴清洗 · ⌘F 查找", "⌘V Paste & Clean · ⌘F Find")
-      : t("Ctrl+V 粘贴清洗 · Ctrl+F 查找", "Ctrl+V Paste & Clean · Ctrl+F Find");
-  }
+  document.title = "LMDoc";
 
   const restoreBtn = document.getElementById("draft-restore-btn");
-  if (restoreBtn) restoreBtn.textContent = t("恢复草稿", "Restore Draft");
+  if (restoreBtn) restoreBtn.textContent = t("恢复", "Restore");
   const dismissBtn = document.getElementById("draft-dismiss-btn");
   if (dismissBtn) dismissBtn.textContent = t("忽略", "Dismiss");
 
-  const mdBannerSpan = document.querySelector<HTMLElement>(".lmdoc-md-banner > span");
+  const mdBannerSpan = document.querySelector<HTMLElement>(".lmdoc-md-editor-banner > span");
   if (mdBannerSpan) {
-    mdBannerSpan.textContent = t(
-      "Markdown 源码模式 — 编辑完切换回「精排视图」自动同步 A4 版式与 OMML 公式",
-      "Markdown Source Mode — switch back to WYSIWYG to sync A4 layout & native OMML formulas"
-    );
+    mdBannerSpan.textContent = t("Markdown 源码", "Markdown Source");
   }
   const mdBackBtn = document.getElementById("md-back-btn");
-  if (mdBackBtn) mdBackBtn.textContent = t("同步并回到精排视图", "Sync & Return to WYSIWYG");
+  if (mdBackBtn) mdBackBtn.textContent = t("返回精排", "WYSIWYG");
 
   const mdEl = document.getElementById("md-editor") as HTMLTextAreaElement | null;
   if (mdEl) {
-    mdEl.placeholder = t(
-      "在此直接编写或粘贴标准 Markdown / LaTeX / Mermaid 源码…",
-      "Write or paste Markdown, LaTeX, or Mermaid source here…"
-    );
+    mdEl.placeholder = t("输入或粘贴 Markdown…", "Write or paste Markdown…");
   }
 
   const zoomOutBtn = document.getElementById("zoom-out-btn");
@@ -2445,7 +2356,7 @@ function applyStaticHtmlI18n(): void {
   if (zoomInBtn) zoomInBtn.title = t("放大", "Zoom In");
 
   const modalCopyBtn = document.getElementById("lmdoc-modal-copy");
-  if (modalCopyBtn) modalCopyBtn.textContent = t("复制全文", "Copy All");
+  if (modalCopyBtn) modalCopyBtn.textContent = t("复制", "Copy");
   const modalCloseBtn = document.getElementById("lmdoc-modal-close");
   if (modalCloseBtn) modalCloseBtn.textContent = t("关闭", "Close");
 }
