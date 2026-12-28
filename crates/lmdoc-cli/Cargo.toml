@@ -1,0 +1,23 @@
+[package]
+name = "lmdoc-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Phase 1 headless CLI for LMDoc: dirty Markdown cleaning, AST inspection, and native DOCX/PDF compilation"
+
+[[bin]]
+name = "lmdoc"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+lmdoc-ast.workspace = true
+lmdoc-cleaner.workspace = true
+lmdoc-docx.workspace = true
+lmdoc-pdf.workspace = true
+lmdoc-theme.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+zip.workspace = true

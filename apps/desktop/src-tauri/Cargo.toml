@@ -1,0 +1,23 @@
+[package]
+name = "lmdoc-desktop"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Tauri 2 desktop shell bridging ProseMirror A4 frontend to LMDoc Rust core crates"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+lmdoc-ast = { path = "../../../crates/lmdoc-ast" }
+lmdoc-cleaner = { path = "../../../crates/lmdoc-cleaner" }
+lmdoc-docx = { path = "../../../crates/lmdoc-docx" }
+lmdoc-pdf = { path = "../../../crates/lmdoc-pdf" }
+lmdoc-theme = { path = "../../../crates/lmdoc-theme" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

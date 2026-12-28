@@ -1,0 +1,9 @@
+[package]
+name = "lmdoc-omml"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-Rust LaTeX to Word native OMML (Office Math Markup Language) compiler"
+
+[dependencies]
+thiserror.workspace = true

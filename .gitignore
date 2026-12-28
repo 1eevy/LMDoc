@@ -1,0 +1,23 @@
+/target
+Cargo.lock
+**/*.rs.bk
+*.docx
+*.pdf
+!fixtures/**/*.docx
+!fixtures/**/*.pdf
+
+apps/desktop/web/node_modules
+apps/desktop/web/dist
+apps/desktop/src-tauri/target
+
+# Local build outputs & CI bridge secrets (never commit!)
+LMDoc.app/
+dist/
+release-assets/
+release-staging/
+gh-ci-bridge/
+*.lmdoc.json
+.env
+.env.*
+
+.DS_Store

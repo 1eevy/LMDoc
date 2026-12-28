@@ -1,0 +1,28 @@
+{
+  "name": "lmdoc-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "test": "node --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.0.0",
+    "katex": "^0.16.11",
+    "mermaid": "^11.4.0",
+    "prosemirror-commands": "^1.6.2",
+    "prosemirror-history": "^1.4.1",
+    "prosemirror-keymap": "^1.2.2",
+    "prosemirror-model": "^1.24.0",
+    "prosemirror-state": "^1.4.3",
+    "prosemirror-tables": "^1.6.1",
+    "prosemirror-view": "^1.37.0"
+  },
+  "devDependencies": {
+    "@types/katex": "^0.16.7",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.0"
+  }
+}

@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LMDoc</title>
+    <link rel="stylesheet" href="/src/styles/a4.css" />
+  </head>
+  <body>
+    <div class="lmdoc-shell">
+      <nav id="menubar" class="lmdoc-menubar"></nav>
+      <header class="lmdoc-topbar">
+        <div id="toolbar" class="lmdoc-toolbar"></div>
+        <div id="md-toolbar" class="lmdoc-toolbar" style="display: none"></div>
+      </header>
+      <div id="draft-banner" class="lmdoc-draft-banner" style="display: none">
+        <span id="draft-banner-text">检测到上次未保存的编辑草稿</span>
+        <div class="lmdoc-draft-banner-actions">
+          <button type="button" id="draft-restore-btn" class="lmdoc-btn lmdoc-btn-xs lmdoc-btn-primary">恢复草稿</button>
+          <button type="button" id="draft-dismiss-btn" class="lmdoc-btn lmdoc-btn-xs">忽略</button>
+        </div>
+      </div>
+      <div id="workspace" class="lmdoc-workspace hide-outline">
+        <aside id="outline-panel" class="lmdoc-sidebar"></aside>
+        <main id="canvas" class="lmdoc-canvas">
+          <div id="editor-zoom-stage" class="lmdoc-zoom-stage">
+            <div
+              id="editor"
+              class="lmdoc-a4-sheet"
+              data-theme="academic"
+              data-three-line="true"
+              data-show-page-breaks="true"
+            ></div>
+          </div>
+          <div id="md-editor-wrap" class="lmdoc-md-editor-wrap" style="display: none">
+            <div class="lmdoc-md-editor-banner">
+              <span>Markdown 源码模式 — 切换回「精排视图」自动同步为 A4 排版与 Word 原生 OMML 公式</span>
+              <div class="lmdoc-md-banner-actions">
+                <button type="button" id="md-back-btn" class="lmdoc-btn lmdoc-btn-xs lmdoc-btn-primary">返回精排视图</button>
+              </div>
+            </div>
+            <textarea
+              id="md-editor"
+              class="lmdoc-md-editor"
+              spellcheck="false"
+              placeholder="在此直接编辑规范 Markdown / LaTeX / Mermaid 源码…"
+            ></textarea>
+          </div>
+        </main>
+      </div>
+      <footer id="lmdoc-statusbar" class="lmdoc-statusbar">
+        <span id="lmdoc-status">加载中…</span>
+        <div class="lmdoc-status-right">
+          <span class="lmdoc-status-hint">⌘/Ctrl+V 粘贴清洗 · ⌘/Ctrl+F 查找</span>
+          <span class="lmdoc-status-zoom">
+            <button type="button" id="zoom-out-btn" class="lmdoc-status-zoom-btn" title="缩小">−</button>
+            <span id="zoom-val-label" class="lmdoc-status-zoom-val">100%</span>
+            <button type="button" id="zoom-in-btn" class="lmdoc-status-zoom-btn" title="放大">+</button>
+          </span>
+        </div>
+      </footer>
+    </div>
+    <div id="lmdoc-modal-backdrop" class="lmdoc-modal-backdrop" style="display: none">
+      <div class="lmdoc-modal" role="dialog" aria-modal="true">
+        <div class="lmdoc-modal-header">
+          <span id="lmdoc-modal-title">原始粘贴文本</span>
+          <button type="button" id="lmdoc-modal-close" class="lmdoc-btn lmdoc-btn-xs">关闭</button>
+        </div>
+        <pre id="lmdoc-modal-body" class="lmdoc-modal-body"></pre>
+        <div class="lmdoc-modal-footer">
+          <button type="button" id="lmdoc-modal-copy" class="lmdoc-btn lmdoc-btn-xs lmdoc-btn-primary">复制原文</button>
+        </div>
+      </div>
+    </div>
+    <div id="lmdoc-toast" class="lmdoc-toast" aria-live="polite"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

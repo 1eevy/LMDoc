@@ -1,0 +1,15 @@
+[package]
+name = "lmdoc-docx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-Rust native OOXML (.docx) compiler with dual CJK/Latin fonts, OMML math, and production tables"
+
+[dependencies]
+image-webp.workspace = true
+lmdoc-ast.workspace = true
+lmdoc-omml.workspace = true
+lmdoc-theme.workspace = true
+png.workspace = true
+thiserror.workspace = true
+zip.workspace = true

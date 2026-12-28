@@ -1,0 +1,776 @@
+use crate::stage2_noise::{is_fence_closer, parse_fence_opener};
+use crate::CleanStats;
+use regex::Regex;
+use std::sync::OnceLock;
+
+/// Top-level LaTeX math environments that LLMs frequently emit bare (without `$$...$$`).
+const BARE_MATH_ENVS: &[&str] = &[
+    "equation",
+    "equation*",
+    "displaymath",
+    "align",
+    "align*",
+    "aligned",
+    "flalign",
+    "flalign*",
+    "alignat",
+    "alignat*",
+    "gather",
+    "gather*",
+    "gathered",
+    "multline",
+    "multline*",
+    "subequations",
+    "cases",
+    "dcases",
+    "rcases",
+    "drcases",
+    "split",
+    "eqnarray",
+    "eqnarray*",
+    "pmatrix",
+    "pmatrix*",
+    "bmatrix",
+    "bmatrix*",
+    "Bmatrix",
+    "Bmatrix*",
+    "vmatrix",
+    "vmatrix*",
+    "Vmatrix",
+    "Vmatrix*",
+    "matrix",
+    "matrix*",
+    "smallmatrix",
+    "array",
+    "alignedat",
+    "alignedat*",
+    "dmath",
+    "dmath*",
+    "empheq",
+    "numcases",
+    "subnumcases",
+];
+
+/// Stage 3: Syntax pre-repair for Chinese punctuation, LaTeX math dialects, and all Markdown table variants.
+///
+/// Key first-principles invariants:
+/// 1. **Inline-code inviolability**: `\[...\]`, `\(...\)`, and CJK bold repair NEVER touch inside `` `...` `` (including multi-backtick spans).
+/// 2. **Bounded display-math look-ahead**: an unclosed `$$`, `\[`, or `\begin{align}` NEVER swallows the rest of the document.
+/// 3. **Currency-safe table splitting & lossless re-escaping**: bare `$100` in table cells never swallows subsequent columns, and `\|` is re-escaped after padding.
+pub fn repair_syntax(input: &str, stats: &mut CleanStats) -> String {
+    let mut output_lines: Vec<String> = Vec::new();
+    let mut active_fence: Option<(u8, usize)> = None;
+    let mut in_display_math = false;
+    let lines: Vec<&str> = input.lines().collect();
+    let mut i = 0;
+
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim();
+
+        if let Some((fc, flen)) = active_fence {
+            if is_fence_closer(trimmed, fc, flen) {
+                active_fence = None;
+            }
+            output_lines.push(line.to_string());
+            i += 1;
+            continue;
+        } else if let Some(fence) = parse_fence_opener(trimmed) {
+            active_fence = Some(fence);
+            output_lines.push(line.to_string());
+            i += 1;
+            continue;
+        }
+
+        // Track multi-line $$...$$ or \[...\] display math blocks verbatim (with closing look-ahead,
+        // including content on the opening/closing line like `$$ \begin{aligned} ... \end{aligned} $$`).
+        let trimmed_no_punct = trimmed.trim_end_matches(['。', '.', ',', '，', ';', '；']);
+        if in_display_math {
+            if trimmed_no_punct == "$$" || trimmed_no_punct == r"\]" {
+                in_display_math = false;
+                output_lines.push("$$".to_string());
+            } else if let Some(prefix) = trimmed_no_punct
+                .strip_suffix("$$")
+                .or_else(|| trimmed_no_punct.strip_suffix(r"\]"))
+            {
+                let body = prefix.trim_end();
+                if !body.is_empty() {
+                    output_lines.push(body.to_string());
+                }
+                in_display_math = false;
+                output_lines.push("$$".to_string());
+            } else {
+                output_lines.push(line.to_string());
+            }
+            i += 1;
+            continue;
+        }
+
+        if trimmed_no_punct == "$$"
+            && trimmed == "$$"
+            && has_closing_delimiter_ahead(&lines[i + 1..], "$$")
+        {
+            in_display_math = true;
+            output_lines.push("$$".to_string());
+            i += 1;
+            continue;
+        }
+
+        // Multi-line `$$ <expr>` where closing `$$` is on a later line
+        if let Some(after_open) = trimmed.strip_prefix("$$") {
+            if !trimmed_no_punct.ends_with("$$")
+                && !after_open.trim().is_empty()
+                && has_closing_delimiter_ahead(&lines[i + 1..], "$$")
+            {
+                in_display_math = true;
+                output_lines.push("$$".to_string());
+                output_lines.push(after_open.trim().to_string());
+                i += 1;
+                continue;
+            }
+        }
+
+        // Normalize standalone `\[` or `\[ <expr>` display math opener ONLY if a matching `\]` exists ahead
+        if let Some(after_open) = trimmed.strip_prefix(r"\[") {
+            if !trimmed_no_punct.ends_with(r"\]")
+                && has_closing_delimiter_ahead(&lines[i + 1..], r"\]")
+            {
+                stats.normalized_math_delimiters += 1;
+                in_display_math = true;
+                output_lines.push("$$".to_string());
+                let first_body = after_open.trim();
+                if !first_body.is_empty() {
+                    output_lines.push(first_body.to_string());
+                }
+                i += 1;
+                continue;
+            }
+        }
+
+        // Normalize bare top-level \begin{align*}...\end{align*} ONLY if \end{env} exists ahead
+        if let Some(env_name) = detect_bare_math_env_start(trimmed) {
+            let end_marker = format!("\\end{{{env_name}}}");
+            if lines[i..].iter().any(|l| l.contains(&end_marker)) {
+                stats.normalized_math_delimiters += 1;
+                output_lines.push("$$".to_string());
+                while i < lines.len() {
+                    output_lines.push(lines[i].to_string());
+                    let hit_end = lines[i].contains(&end_marker);
+                    i += 1;
+                    if hit_end {
+                        break;
+                    }
+                }
+                output_lines.push("$$".to_string());
+                continue;
+            }
+        }
+
+        // Detect Markdown table block (standard OR borderless) and pad columns uniformly
+        if i + 1 < lines.len()
+            && is_md_table_candidate_row(trimmed)
+            && is_md_table_separator(lines[i + 1].trim())
+        {
+            let mut table_lines = Vec::new();
+            table_lines.push(normalize_line_math_and_bold(lines[i], stats));
+            table_lines.push(lines[i + 1].trim().to_string());
+            i += 2;
+            while i < lines.len() && is_md_table_candidate_row(lines[i].trim()) {
+                let t = lines[i].trim();
+                if t.is_empty() || t.starts_with('#') || t.starts_with("```") {
+                    break;
+                }
+                table_lines.push(normalize_line_math_and_bold(lines[i], stats));
+                i += 1;
+            }
+            output_lines.extend(repair_md_table_block(&table_lines));
+            continue;
+        }
+
+        // Single-line \[ ... \] (including optional trailing punctuation like `\[ E = mc^2 \]。`)
+        if trimmed_no_punct.starts_with(r"\[")
+            && trimmed_no_punct.ends_with(r"\]")
+            && trimmed_no_punct.len() > 4
+        {
+            let inner = trimmed_no_punct[2..trimmed_no_punct.len() - 2].trim();
+            if looks_like_math_content(inner) {
+                stats.normalized_math_delimiters += 1;
+                output_lines.push(format!("$${inner}$$"));
+                i += 1;
+                continue;
+            }
+        }
+
+        let heading_fixed = normalize_missing_cjk_heading_space(line);
+        output_lines.push(normalize_line_math_and_bold(&heading_fixed, stats));
+        i += 1;
+    }
+
+    output_lines.join("\n")
+}
+
+fn has_closing_delimiter_ahead(following: &[&str], closer: &str) -> bool {
+    for l in following {
+        let t = l.trim();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            return false;
+        }
+        let no_punct = t.trim_end_matches(['。', '.', ',', '，', ';', '；']);
+        if no_punct == closer || no_punct.ends_with(closer) {
+            return true;
+        }
+    }
+    false
+}
+
+fn detect_bare_math_env_start(trimmed: &str) -> Option<&'static str> {
+    let rest = trimmed.strip_prefix(r"\begin{")?;
+    let end_brace = rest.find('}')?;
+    let env = &rest[..end_brace];
+    BARE_MATH_ENVS.iter().copied().find(|&e| e == env)
+}
+
+/// Repairs LLM ATX headings missing a space after `##`..`######` before a CJK character
+/// (e.g. `##核心结论` -> `## 核心结论`), while never touching single-hash `#标签` or `#define`.
+fn normalize_missing_cjk_heading_space(line: &str) -> String {
+    let leading_ws = line.len() - line.trim_start_matches(' ').len();
+    if leading_ws > 3 {
+        return line.to_string();
+    }
+    let rest = &line[leading_ws..];
+    let hashes = rest.bytes().take_while(|&b| b == b'#').count();
+    if !(2..=6).contains(&hashes) {
+        return line.to_string();
+    }
+    let after = &rest[hashes..];
+    let Some(first) = after.chars().next() else {
+        return line.to_string();
+    };
+    if first.is_whitespace() || first == '#' {
+        return line.to_string();
+    }
+    let is_cjk = (0x4E00..=0x9FFF).contains(&(first as u32))
+        || matches!(first, '（' | '【' | '《' | '「' | '『' | '“');
+    if is_cjk {
+        format!("{}{} {}", &line[..leading_ws], &rest[..hashes], after)
+    } else {
+        line.to_string()
+    }
+}
+
+/// Applies LaTeX delimiter normalization and CJK bold repair ONLY outside inline code spans (`` `...` `` or `` ``...`` ``).
+fn normalize_line_math_and_bold(line: &str, stats: &mut CleanStats) -> String {
+    if !line.contains('`') {
+        return normalize_plain_segment(line, stats);
+    }
+
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(tick) = rest.find('`') {
+        out.push_str(&normalize_plain_segment(&rest[..tick], stats));
+        let tick_len = rest[tick..].bytes().take_while(|&b| b == b'`').count();
+        let delim = &rest[tick..tick + tick_len];
+        let after_open = &rest[tick + tick_len..];
+        if let Some(close) = after_open.find(delim) {
+            out.push_str(delim);
+            out.push_str(&after_open[..close + tick_len]);
+            rest = &after_open[close + tick_len..];
+        } else {
+            out.push_str(&rest[tick..]);
+            return out;
+        }
+    }
+    out.push_str(&normalize_plain_segment(rest, stats));
+    out
+}
+
+/// Rejects escaped Markdown brackets/parens around pure CJK labels like `\[确定\]` or `\(见下文\)`.
+fn looks_like_math_content(inner: &str) -> bool {
+    let t = inner.trim();
+    if t.is_empty() {
+        return false;
+    }
+    let has_math_signal = t.contains('\\')
+        || t.contains('=')
+        || t.contains('^')
+        || t.contains('_')
+        || t.contains('+')
+        || t.contains('-')
+        || t.contains('*')
+        || t.contains('/')
+        || t.contains('<')
+        || t.contains('>')
+        || t.contains('{')
+        || t.contains('}');
+    if has_math_signal {
+        return true;
+    }
+    let has_cjk = t.chars().any(|c| (0x4E00..=0x9FFF).contains(&(c as u32)));
+    !has_cjk
+}
+
+fn normalize_plain_segment(seg: &str, stats: &mut CleanStats) -> String {
+    static INLINE_DISPLAY_RE: OnceLock<Regex> = OnceLock::new();
+    static INLINE_PAREN_RE: OnceLock<Regex> = OnceLock::new();
+    static CJK_BOLD_RE: OnceLock<Regex> = OnceLock::new();
+
+    // Single-line embedded \[ ... \] -> $$...$$ (guarded against escaped Markdown brackets like `\[确定\]`)
+    let display_re = INLINE_DISPLAY_RE.get_or_init(|| Regex::new(r"\\\[(.+?)\\\]").unwrap());
+    let mut s = display_re
+        .replace_all(seg, |caps: &regex::Captures| {
+            let inner = caps[1].trim();
+            if !looks_like_math_content(inner) {
+                return caps[0].to_string();
+            }
+            stats.normalized_math_delimiters += 1;
+            format!("$${inner}$$")
+        })
+        .into_owned();
+
+    // \( ... \) -> $...$ (guarded against escaped CJK parentheticals like `\(见下文\)`)
+    let paren_re = INLINE_PAREN_RE.get_or_init(|| Regex::new(r"\\\((.+?)\\\)").unwrap());
+    s = paren_re
+        .replace_all(&s, |caps: &regex::Captures| {
+            let inner = caps[1].trim();
+            if !looks_like_math_content(inner) {
+                return caps[0].to_string();
+            }
+            stats.normalized_math_delimiters += 1;
+            format!("${inner}$")
+        })
+        .into_owned();
+
+    // Unescape over-escaped `\*\*bold\*\*` outside code spans/blocks (common in Notion/Word/LLM exports)
+    static ESCAPED_BOLD_RE: OnceLock<Regex> = OnceLock::new();
+    let escaped_bold_re = ESCAPED_BOLD_RE.get_or_init(|| {
+        Regex::new(r"\\\*\\\*([^*\n]+?)\\\*\\\*").unwrap()
+    });
+    s = escaped_bold_re
+        .replace_all(&s, |caps: &regex::Captures| {
+            let inner = &caps[1];
+            let trimmed = inner.trim();
+            if trimmed.is_empty()
+                || trimmed.starts_with(['*', '/'])
+                || trimmed.ends_with(['*', '/'])
+                || !trimmed.chars().any(|c| c.is_alphabetic() || (0x4E00..=0x9FFF).contains(&(c as u32)))
+            {
+                return caps[0].to_string();
+            }
+            stats.repaired_cjk_bolds += 1;
+            format!("**{trimmed}**")
+        })
+        .into_owned();
+
+    // CJK bold boundary normalization: strip stray inner spaces around CJK quotes/brackets
+    let cjk_bold_re = CJK_BOLD_RE.get_or_init(|| {
+        Regex::new(r"\*\*\s*([“‘（【《「『][^*\n]+?[”’）】》」』])\s*\*\*").unwrap()
+    });
+    let count = cjk_bold_re.find_iter(&s).count();
+    if count > 0 {
+        stats.repaired_cjk_bolds += count;
+        s = cjk_bold_re.replace_all(&s, "**$1**").into_owned();
+    }
+
+    // General space-padded bold repair (`** 核心结论 **` / `**核心结论 **` / `** 核心结论**`)
+    // which CommonMark leaves as literal asterisks because of flanking whitespace rules.
+    static PADDED_BOLD_RE: OnceLock<Regex> = OnceLock::new();
+    let padded_bold_re = PADDED_BOLD_RE.get_or_init(|| {
+        Regex::new(r"\*\*([ \t]+[^*\n]+?|[^*\n]+?[ \t]+)\*\*").unwrap()
+    });
+    s = padded_bold_re
+        .replace_all(&s, |caps: &regex::Captures| {
+            let inner = &caps[1];
+            let trimmed = inner.trim();
+            if trimmed.is_empty()
+                || trimmed.contains('$')
+                || trimmed.contains('`')
+                || trimmed.starts_with(['*', '/'])
+                || trimmed.ends_with(['*', '/'])
+                || !trimmed
+                    .chars()
+                    .any(|c| c.is_alphabetic() || (0x4E00..=0x9FFF).contains(&(c as u32)))
+            {
+                return caps[0].to_string();
+            }
+            stats.repaired_cjk_bolds += 1;
+            format!("**{trimmed}**")
+        })
+        .into_owned();
+
+    s
+}
+
+/// Returns true if a trimmed line can be a Markdown table row (standard `| a | b |` OR borderless `a | b`).
+pub(crate) fn is_md_table_candidate_row(trimmed: &str) -> bool {
+    if trimmed.is_empty()
+        || !trimmed.contains('|')
+        || trimmed.starts_with('>')
+        || trimmed.starts_with("```")
+    {
+        return false;
+    }
+    // Must contain at least one unescaped `|` outside inline math/code
+    split_md_table_cells(trimmed).len() >= 2
+}
+
+/// Returns true if a trimmed line is a valid GFM table separator row (standard OR borderless,
+/// also tolerating Unicode em/en dashes `—` / `–` occasionally produced by LLMs).
+pub(crate) fn is_md_table_separator(trimmed: &str) -> bool {
+    if trimmed.is_empty()
+        || !trimmed.contains('|')
+        || !trimmed.chars().any(|c| matches!(c, '-' | '—' | '–'))
+    {
+        return false;
+    }
+    let cells = split_md_table_cells(trimmed);
+    if cells.is_empty() {
+        return false;
+    }
+    cells.iter().all(|cell| {
+        let c = cell.trim();
+        !c.is_empty()
+            && c.chars().any(|ch| matches!(ch, '-' | '—' | '–'))
+            && c.chars()
+                .all(|ch| matches!(ch, '-' | '—' | '–' | ':' | ' '))
+    })
+}
+
+/// If `chars[start..]` begins a valid inline code span (single or multi-backtick), returns its total char length.
+fn match_inline_code_chars(chars: &[char], start: usize) -> Option<usize> {
+    if chars.get(start) != Some(&'`') {
+        return None;
+    }
+    let mut tick_len = 0usize;
+    while start + tick_len < chars.len() && chars[start + tick_len] == '`' {
+        tick_len += 1;
+    }
+    let mut j = start + tick_len;
+    while j + tick_len <= chars.len() {
+        if chars[j] == '`' {
+            let mut run = 0usize;
+            while j + run < chars.len() && chars[j + run] == '`' {
+                run += 1;
+            }
+            if run == tick_len {
+                return Some((j + run) - start);
+            }
+            j += run;
+            continue;
+        }
+        j += 1;
+    }
+    None
+}
+
+/// If `chars[start..]` begins a valid inline math span (`$...$` or `$$...$$`) in a table row,
+/// returns its total char length. Rejects bare currency like `$100` or cross-column `$10/月 | $100/年`.
+fn match_inline_math_chars(chars: &[char], start: usize) -> Option<usize> {
+    if chars.get(start) != Some(&'$') {
+        return None;
+    }
+    let mut bs = 0usize;
+    let mut k = start;
+    while k > 0 && chars[k - 1] == '\\' {
+        bs += 1;
+        k -= 1;
+    }
+    if !bs.is_multiple_of(2) {
+        return None;
+    }
+
+    let is_double = chars.get(start + 1) == Some(&'$');
+    let delim_len = if is_double { 2 } else { 1 };
+    let body_start = start + delim_len;
+    if body_start >= chars.len() {
+        return None;
+    }
+    if !is_double && (chars[body_start] == ' ' || chars[body_start] == '\t') {
+        return None;
+    }
+
+    let mut j = body_start;
+    while j + delim_len <= chars.len() {
+        let hit = if is_double {
+            chars[j] == '$' && chars[j + 1] == '$'
+        } else {
+            chars[j] == '$'
+        };
+        if hit {
+            let mut cbs = 0usize;
+            let mut ck = j;
+            while ck > body_start && chars[ck - 1] == '\\' {
+                cbs += 1;
+                ck -= 1;
+            }
+            if cbs.is_multiple_of(2) {
+                let inner = &chars[body_start..j];
+                if inner.is_empty() {
+                    return None;
+                }
+                if !is_double && (inner.last() == Some(&' ') || inner.last() == Some(&'\t')) {
+                    return None;
+                }
+                if !is_double {
+                    let has_latex = inner
+                        .iter()
+                        .any(|&c| matches!(c, '\\' | '=' | '^' | '_'));
+                    let starts_digit = inner[0].is_ascii_digit();
+                    let next_after = chars.get(j + 1).copied();
+                    if starts_digit
+                        && !has_latex
+                        && (next_after.map(|c| c.is_ascii_digit()).unwrap_or(false)
+                            || inner.contains(&'|')
+                            || inner.iter().any(|&c| (0x4E00..=0x9FFF).contains(&(c as u32))))
+                    {
+                        return None;
+                    }
+                }
+                return Some((j + delim_len) - start);
+            }
+        }
+        j += 1;
+    }
+    None
+}
+
+/// Math- and code-aware Markdown table row splitter.
+///
+/// - Handles standard `| A | B |`, borderless `A | B`, and missing trailing pipe `| A | B`.
+/// - NEVER splits on `|` inside valid `$...$`, `$$...$$`, `` `...` ``, or escaped `\|`.
+/// - NEVER lets bare currency (`$100`) swallow subsequent columns.
+/// - Unescapes `\|` -> `|` outside math while preserving `\|` inside LaTeX math (norm operator).
+pub(crate) fn split_md_table_cells(row: &str) -> Vec<String> {
+    let trimmed = row.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+
+    // Strip optional outer leading/trailing unescaped pipes
+    let mut slice = trimmed;
+    if let Some(rest) = slice.strip_prefix('|') {
+        slice = rest;
+    }
+    if slice.ends_with('|') && !slice.ends_with(r"\|") {
+        slice = &slice[..slice.len() - 1];
+    }
+
+    let chars: Vec<char> = slice.chars().collect();
+    let mut cells = Vec::new();
+    let mut buf = String::new();
+    let mut i = 0;
+
+    while i < chars.len() {
+        let ch = chars[i];
+
+        // Escaped pipe `\|` outside math/code -> literal `|`
+        if ch == '\\' && i + 1 < chars.len() && chars[i + 1] == '|' {
+            buf.push('|');
+            i += 2;
+            continue;
+        }
+
+        // Inline code span (single or multi-backtick): copy verbatim
+        if ch == '`' {
+            if let Some(span_len) = match_inline_code_chars(&chars, i) {
+                for &c in &chars[i..i + span_len] {
+                    buf.push(c);
+                }
+                i += span_len;
+                continue;
+            }
+        }
+
+        // Valid inline math span (`$...$` / `$$...$$`): copy verbatim (preserving `\|` norms)
+        if ch == '$' {
+            if let Some(span_len) = match_inline_math_chars(&chars, i) {
+                for &c in &chars[i..i + span_len] {
+                    buf.push(c);
+                }
+                i += span_len;
+                continue;
+            }
+        }
+
+        if ch == '|' {
+            cells.push(buf.trim().to_string());
+            buf.clear();
+            i += 1;
+            continue;
+        }
+
+        buf.push(ch);
+        i += 1;
+    }
+
+    cells.push(buf.trim().to_string());
+    cells
+}
+
+/// Re-escapes bare `|` characters outside math/code inside a cell so Stage 4 splits identically.
+fn escape_cell_pipes_outside_math_and_code(cell: &str) -> String {
+    if !cell.contains('|') {
+        return cell.to_string();
+    }
+    let chars: Vec<char> = cell.chars().collect();
+    let mut out = String::with_capacity(cell.len() + 2);
+    let mut i = 0;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '`' {
+            if let Some(span_len) = match_inline_code_chars(&chars, i) {
+                for &c in &chars[i..i + span_len] {
+                    out.push(c);
+                }
+                i += span_len;
+                continue;
+            }
+        }
+        if ch == '$' {
+            if let Some(span_len) = match_inline_math_chars(&chars, i) {
+                for &c in &chars[i..i + span_len] {
+                    out.push(c);
+                }
+                i += span_len;
+                continue;
+            }
+        }
+        if ch == '|' {
+            out.push('\\');
+            out.push('|');
+        } else {
+            out.push(ch);
+        }
+        i += 1;
+    }
+    out
+}
+
+fn repair_md_table_block(rows: &[String]) -> Vec<String> {
+    let parsed_rows: Vec<Vec<String>> = rows.iter().map(|r| split_md_table_cells(r)).collect();
+    let max_cols = parsed_rows.iter().map(|r| r.len()).max().unwrap_or(0);
+    if max_cols == 0 {
+        return rows.to_vec();
+    }
+
+    parsed_rows
+        .into_iter()
+        .enumerate()
+        .map(|(row_idx, mut cells)| {
+            while cells.len() < max_cols {
+                if row_idx == 1 {
+                    cells.push("---".to_string());
+                } else {
+                    cells.push(String::new());
+                }
+            }
+            if row_idx == 1 {
+                // Normalize Unicode em/en dashes in separator row to standard ASCII `---`
+                for cell in &mut cells {
+                    if cell.contains('—') || cell.contains('–') {
+                        let trimmed = cell.trim();
+                        let left = if trimmed.starts_with(':') { ":" } else { "" };
+                        let right = if trimmed.ends_with(':') { ":" } else { "" };
+                        *cell = format!("{left}---{right}");
+                    }
+                }
+            }
+            let escaped: Vec<String> = cells
+                .into_iter()
+                .map(|c| escape_cell_pipes_outside_math_and_code(&c))
+                .collect();
+            format!("| {} |", escaped.join(" | "))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_table_cells_safely_with_math_pipes_and_borderless_rows() {
+        let cells = split_md_table_cells(r"范数 | $\|x\|_2 \leq 1$ | $|a| + |b|$ | `x | y`");
+        assert_eq!(cells.len(), 4);
+        assert_eq!(cells[0], "范数");
+        assert_eq!(cells[1], r"$\|x\|_2 \leq 1$");
+        assert_eq!(cells[2], r"$|a| + |b|$");
+        assert_eq!(cells[3], "`x | y`");
+    }
+
+    #[test]
+    fn wraps_bare_align_environment_into_display_math() {
+        let input = "\\begin{align*}\na &= b + c \\\\\nd &= e\n\\end{align*}";
+        let mut stats = CleanStats::default();
+        let out = repair_syntax(input, &mut stats);
+        assert!(out.starts_with("$$\n\\begin{align*}"));
+        assert!(out.ends_with("\\end{align*}\n$$"));
+        assert_eq!(stats.normalized_math_delimiters, 1);
+    }
+
+    #[test]
+    fn never_mutates_latex_delimiters_inside_inline_code_and_preserves_escaped_table_pipes() {
+        let input = "使用正则 `\\(foo\\)` 和 `\\[bar\\]` 匹配，而真实公式是 \\(x^2\\)。\n\n\
+| 表达式 | 说明 |\n\
+| --- | --- |\n\
+| a \\| b | 逻辑或 |";
+        let mut stats = CleanStats::default();
+        let out = repair_syntax(input, &mut stats);
+        assert!(out.contains(r"`\(foo\)`"));
+        assert!(out.contains(r"`\[bar\]`"));
+        assert!(out.contains("$x^2$"));
+        // Escaped pipe in table cell must remain escaped so Stage 4 keeps 2 columns
+        let last_row = out.lines().last().unwrap();
+        assert_eq!(split_md_table_cells(last_row), vec!["a | b", "逻辑或"]);
+    }
+
+    #[test]
+    fn unclosed_display_math_does_not_swallow_following_document() {
+        let input = "$$\nx = 1\n\n## 后续章节\n\n公式 \\(y = 2\\)";
+        let mut stats = CleanStats::default();
+        let out = repair_syntax(input, &mut stats);
+        assert!(out.contains("$y = 2$"));
+    }
+
+    #[test]
+    fn preserves_escaped_cjk_brackets_and_parens_as_prose() {
+        let input = "请点击 \\[确定\\] 按钮 \\(见下文\\)，再验证公式 \\(a + b = c\\)。\n\\[仅作标注\\]";
+        let mut stats = CleanStats::default();
+        let out = repair_syntax(input, &mut stats);
+        assert!(out.contains(r"\[确定\]"));
+        assert!(out.contains(r"\(见下文\)"));
+        assert!(out.contains(r"\[仅作标注\]"));
+        assert!(out.contains("$a + b = c$"));
+        assert_eq!(stats.normalized_math_delimiters, 1);
+    }
+
+    #[test]
+    fn currency_in_table_cells_never_swallows_columns_and_nested_fences_stay_intact() {
+        let row1 = "| 套餐 | $100 | 说明 |";
+        assert_eq!(split_md_table_cells(row1), vec!["套餐", "$100", "说明"]);
+
+        let row2 = "| 方案A | $10/月 | $100/年 |";
+        assert_eq!(split_md_table_cells(row2), vec!["方案A", "$10/月", "$100/年"]);
+
+        let nested = "````markdown\n```python\n\\(not_math\\)\n```\n````\n\n公式 \\(x+1\\)";
+        let mut stats = CleanStats::default();
+        let out = repair_syntax(nested, &mut stats);
+        assert!(out.contains(r"\(not_math\)"));
+        assert!(out.contains("$x+1$"));
+        assert_eq!(stats.normalized_math_delimiters, 1);
+    }
+
+    #[test]
+    fn repairs_missing_cjk_heading_space_and_space_padded_bold_without_touching_hashtags() {
+        let input = "##核心结论\n###（一）实验设置\n#标签不处理\n这里有 ** 重要发现 ** 与 **二次验证 **，但保留 `** 源码 **`。";
+        let mut stats = CleanStats::default();
+        let out = repair_syntax(input, &mut stats);
+        assert!(out.contains("## 核心结论"));
+        assert!(out.contains("### （一）实验设置"));
+        assert!(out.contains("#标签不处理"));
+        assert!(out.contains("**重要发现**"));
+        assert!(out.contains("**二次验证**"));
+        assert!(out.contains("`** 源码 **`"));
+        assert_eq!(stats.repaired_cjk_bolds, 2);
+    }
+}

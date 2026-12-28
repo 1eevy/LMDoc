@@ -1,0 +1,355 @@
+//! 5-stage Dirty-in, Clean-out pipeline for LLM-generated Markdown & Clipboard HTML.
+//!
+//! Stages execute as pure functions in strict order:
+//! 1. Dual-track clipboard extraction (`text/html` + `text/plain`, KaTeX/MathJax recovery)
+//! 2. Character & noise purification (ZWSP/BOM/NBSP, citations, AI pleasantries, emoji bullets)
+//! 3. Syntax pre-repair (CJK bold boundaries, 4-delimiter math normalization, table fault tolerance)
+//! 4. Resilient Markdown + HTML `<table>` parsing into `lmdoc-ast`
+//! 5. Chinese semantic purification (heading number stripping, caption absorption, Mermaid conversion)
+
+pub mod stage1_clipboard;
+pub mod stage2_noise;
+pub mod stage3_syntax;
+pub mod stage4_parser;
+pub mod stage5_semantics;
+
+use lmdoc_ast::Document;
+use serde::{Deserialize, Serialize};
+
+fn default_true() -> bool {
+    true
+}
+
+/// Toggleable cleaning policies exposed to both CLI flags and the desktop sidebar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanOptions {
+    /// Strip web search citation markers such as `【1†source】` or `[citation:1]`.
+    pub strip_web_citations: bool,
+    /// Remove leading/trailing conversational AI pleasantries ("好的，以下是...", "希望这对您有帮助！").
+    pub strip_ai_pleasantries: bool,
+    /// Convert emoji bullet prefixes (`✅ `, `🔹 `, `📌 `, `👉 `) into standard Markdown bullets.
+    pub normalize_emoji_bullets: bool,
+    /// Strip hardcoded numbering prefixes from headings (`1.1 `, `一、`, `（一）`) so ThemeSpec owns numbering.
+    pub strip_heading_numbers: bool,
+    /// Absorb short adjacent Chinese/English captions (`表 1：...`, `图 1：...`) into Table/Figure nodes.
+    pub absorb_captions: bool,
+    /// Strip `<think>...</think>` reasoning blocks (e.g., DeepSeek R1 / QwQ).
+    pub strip_thinking_blocks: bool,
+    /// Convert `mermaid` fenced code blocks into `Figure` nodes with editable Mermaid source.
+    pub convert_mermaid_blocks: bool,
+    /// Unwrap inverted `\`**bold**\`` inline code spans and strip backticks from non-code CJK prose terms.
+    #[serde(default = "default_true")]
+    pub clean_inline_code: bool,
+}
+
+impl Default for CleanOptions {
+    fn default() -> Self {
+        Self {
+            strip_web_citations: true,
+            strip_ai_pleasantries: true,
+            normalize_emoji_bullets: true,
+            strip_heading_numbers: true,
+            absorb_captions: true,
+            strip_thinking_blocks: true,
+            convert_mermaid_blocks: true,
+            clean_inline_code: true,
+        }
+    }
+}
+
+/// Dual-track clipboard input (mirrors browser/OS clipboard flavors).
+#[derive(Debug, Clone, Default)]
+pub struct ClipboardInput {
+    pub plain: String,
+    pub html: Option<String>,
+}
+
+impl ClipboardInput {
+    pub fn from_markdown(md: impl Into<String>) -> Self {
+        Self {
+            plain: md.into(),
+            html: None,
+        }
+    }
+
+    pub fn from_clipboard(plain: impl Into<String>, html: Option<String>) -> Self {
+        Self {
+            plain: plain.into(),
+            html,
+        }
+    }
+}
+
+/// Diagnostic metrics emitted by the cleaning pipeline.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CleanStats {
+    pub used_html_track: bool,
+    pub extracted_katex_nodes: usize,
+    pub stripped_citations: usize,
+    pub stripped_pleasantry_lines: usize,
+    pub normalized_math_delimiters: usize,
+    pub repaired_cjk_bolds: usize,
+    pub stripped_heading_numbers: usize,
+    pub absorbed_captions: usize,
+    pub converted_mermaid_blocks: usize,
+    #[serde(default)]
+    pub cleaned_inline_codes: usize,
+}
+
+/// Full output of the 5-stage pipeline, keeping raw source for one-click fallback inspection.
+#[derive(Debug, Clone)]
+pub struct CleanResult {
+    pub document: Document,
+    pub normalized_markdown: String,
+    pub stats: CleanStats,
+}
+
+/// Runs the complete 5-stage pipeline on raw Markdown text.
+pub fn clean_markdown(input: &str, opts: &CleanOptions) -> CleanResult {
+    clean_clipboard(&ClipboardInput::from_markdown(input), opts)
+}
+
+/// Runs the complete 5-stage pipeline on dual-track clipboard input.
+pub fn clean_clipboard(input: &ClipboardInput, opts: &CleanOptions) -> CleanResult {
+    let mut stats = CleanStats::default();
+
+    // Stage 1: Clipboard dual-track extraction
+    let s1 = stage1_clipboard::extract_clipboard(input, &mut stats);
+
+    // Stage 2: Character & noise purification
+    let s2 = stage2_noise::purify_noise(&s1, opts, &mut stats);
+
+    // Stage 3: Syntax pre-repair (CJK bolds, 4-delimiter math, table tolerance)
+    let s3 = stage3_syntax::repair_syntax(&s2, &mut stats);
+
+    // Stage 4: Resilient Markdown + HTML table parsing into Semantic AST
+    let raw_doc = stage4_parser::parse_to_ast(&s3);
+
+    // Stage 5: Semantic purification (heading numbers, captions, Mermaid)
+    let document = stage5_semantics::purify_semantics(raw_doc, opts, &mut stats);
+
+    CleanResult {
+        document,
+        normalized_markdown: s3,
+        stats,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lmdoc_ast::{BlockNode, DiagramKind, InlineNode, Mark};
+
+    #[test]
+    fn full_pipeline_cleans_dirty_llm_markdown() {
+        let dirty = "\u{FEFF}好的，以下是为您整理的实验分析：\n\n\
+## 1.1 **“核心结论”**与模型【1†source】\n\n\
+能量满足 \\(E = mc^2\\) 且动量守恒。\n\n\
+\\[\n\
+F = \\frac{dp}{dt}\n\
+\\]\n\n\
+表 1：性能对比\n\
+| 模型 | 延迟<br>(ms) | 备注 |\n\
+| --- | --- | --- |\n\
+| A | 12 |\n\n\
+```mermaid\n\
+graph TD\n\
+  A --> B\n\
+```\n\n\
+希望这对您有帮助！";
+
+        let res = clean_markdown(dirty, &CleanOptions::default());
+        assert!(res.document.validate().is_ok());
+        assert!(res.stats.stripped_citations >= 1);
+        assert!(res.stats.stripped_pleasantry_lines >= 2);
+        assert!(res.stats.normalized_math_delimiters >= 2);
+        assert!(res.stats.stripped_heading_numbers >= 1);
+        assert!(res.stats.absorbed_captions >= 1);
+        assert!(res.stats.converted_mermaid_blocks == 1);
+
+        // Heading number "1.1 " stripped and CJK bold preserved without bare asterisks
+        match &res.document.content[0] {
+            BlockNode::Heading { level, content, .. } => {
+                assert_eq!(*level, 2);
+                assert!(matches!(
+                    &content[0],
+                    InlineNode::Text { text, marks } if text == "“核心结论”" && marks.contains(&Mark::Bold)
+                ));
+            }
+            other => panic!("expected Heading, got {other:?}"),
+        }
+
+        // Table has absorbed caption and padded missing column
+        let table = res
+            .document
+            .content
+            .iter()
+            .find(|b| matches!(b, BlockNode::Table { .. }))
+            .expect("table should exist");
+        if let BlockNode::Table { caption, rows } = table {
+            assert_eq!(caption.as_deref(), Some("表 1：性能对比"));
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[1].cells.len(), 3);
+        }
+
+        // Mermaid converted to Figure
+        let fig = res
+            .document
+            .content
+            .iter()
+            .find(|b| matches!(b, BlockNode::Figure { .. }))
+            .expect("figure should exist");
+        if let BlockNode::Figure {
+            diagram_kind,
+            diagram_source,
+            ..
+        } = fig
+        {
+            assert_eq!(*diagram_kind, Some(DiagramKind::Mermaid));
+            assert!(diagram_source.as_deref().unwrap().contains("graph TD"));
+        }
+    }
+
+    #[test]
+    fn llm_copy_button_inline_math_lists_and_blockquotes_stay_on_lossless_markdown_track() {
+        let md = "- 第一项含公式 $x^2 + y^2 = r^2$\n- 第二项含行内代码 `vec![1, 2]`";
+        let html = "<ul><li>第一项含公式 x2+y2=r2</li><li>第二项含行内代码 <code>vec![1, 2]</code></li></ul>";
+        let res = clean_clipboard(
+            &ClipboardInput::from_clipboard(md, Some(html.to_string())),
+            &CleanOptions::default(),
+        );
+        assert!(!res.stats.used_html_track, "Copy-Button Markdown must stay lossless");
+        assert!(res.normalized_markdown.contains("$x^2 + y^2 = r^2$"));
+    }
+
+    #[test]
+    fn html_drag_select_preserves_nested_lists_strips_heading_permalinks_and_code_chrome() {
+        let html = r##"
+            <h2>实验方案<a href="#exp">#</a></h2>
+            <ol>
+                <li><p>外层步骤一</p>
+                    <ul>
+                        <li><p>子项 A</p></li>
+                        <li><p>子项 B</p></li>
+                    </ul>
+                </li>
+                <li><p>外层步骤二</p></li>
+            </ol>
+            <div class="code-header"><span>python</span><button>Copy code</button></div>
+            <pre><code class="language-python">print(1)</code></pre>
+        "##;
+        let plain = "实验方案#\n外层步骤一\n子项 A\n子项 B\n外层步骤二\npython\nCopy code\nprint(1)";
+        let res = clean_clipboard(
+            &ClipboardInput::from_clipboard(plain, Some(html.to_string())),
+            &CleanOptions::default(),
+        );
+        assert!(res.stats.used_html_track);
+        // Heading permalink `#` stripped
+        assert!(matches!(
+            &res.document.content[0],
+            BlockNode::Heading { content, .. } if lmdoc_ast::inlines_to_plain_text(content) == "实验方案"
+        ));
+        // Nested list preserved in AST
+        let ol = res
+            .document
+            .content
+            .iter()
+            .find(|b| matches!(b, BlockNode::OrderedList { .. }))
+            .expect("ordered list expected");
+        if let BlockNode::OrderedList { items, .. } = ol {
+            assert_eq!(items.len(), 2);
+            assert!(items[0]
+                .content
+                .iter()
+                .any(|b| matches!(b, BlockNode::BulletList { items: sub } if sub.len() == 2)));
+        }
+        // Leaked bare `python` label before code fence stripped
+        assert!(!res
+            .document
+            .content
+            .iter()
+            .any(|b| matches!(b, BlockNode::Paragraph { content, .. } if lmdoc_ast::inlines_to_plain_text(content).trim() == "python")));
+    }
+
+    #[test]
+    fn purifies_search_banners_details_thinking_bare_chatgpt_pills_multiline_math_and_space_padded_math() {
+        let bare_pill = concat!("[docs.local](", "https", "://docs.local/a?utm_source=chatgpt.com)");
+        let paper_link = concat!("[[1] 原始论文](", "https", "://docs.local/paper/1234)");
+        let raw = format!(
+            "已搜索 8 个网页\n\
+已深度思考（用时 12.5 秒）\n\
+<details><summary>Thinking Process</summary>internal reasoning</details>\n\
+好的，我来为您整理结论：\n\n\
+## Chapter 1: 理论推导\n\n\
+结论参考 {bare_pill} 与 {paper_link}。\n\n\
+行内空格公式 $ \\alpha + \\beta = 1 $ 与价格 $ 100 到 $ 200 互不干扰。\n\n\
+$$ \\begin{{aligned}}\n\
+a &= b + c \\\\\n\
+d &= e\n\
+\\end{{aligned}} $$\n\n\
+附表 S1：性能数据\n\
+| 指标 | 数值 |\n\
+| — | — |\n\
+| 速度 | 10x |\n\n\
+pythonCopy code\n\
+```python\n\
+x = 1\n\
+```\n\n\
+如有需要，我可以继续为您补充细节。"
+        );
+        let res = clean_markdown(&raw, &CleanOptions::default());
+        assert!(res.document.validate().is_ok());
+        assert!(!res.normalized_markdown.contains("已搜索 8 个网页"));
+        assert!(!res.normalized_markdown.contains("internal reasoning"));
+        assert!(!res.normalized_markdown.contains("utm_source=chatgpt.com"));
+        assert!(!res.normalized_markdown.contains("pythonCopy code"));
+        assert!(!res.normalized_markdown.contains("如有需要"));
+
+        // Chapter 1: stripped from heading
+        assert!(matches!(
+            &res.document.content[0],
+            BlockNode::Heading { content, .. } if lmdoc_ast::inlines_to_plain_text(content) == "理论推导"
+        ));
+        // Nested bracket link `[[1] 原始论文](...)` parsed cleanly as a Link
+        assert!(res.document.content.iter().any(|b| match b {
+            BlockNode::Paragraph { content, .. } => content.iter().any(|n| matches!(
+                n,
+                InlineNode::Text { text, marks }
+                    if text == "[1] 原始论文" && marks.iter().any(|m| matches!(m, Mark::Link { .. }))
+            )),
+            _ => false,
+        }));
+        // Space-padded LaTeX parsed as MathInline, while `$ 100 到 $ 200` stays plain text
+        let all_math_inline: Vec<&str> = res
+            .document
+            .content
+            .iter()
+            .filter_map(|b| match b {
+                BlockNode::Paragraph { content, .. } => Some(content),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|n| match n {
+                InlineNode::MathInline { latex } => Some(latex.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(all_math_inline.contains(&r"\alpha + \beta = 1"));
+        assert!(res.document.content.iter().any(|b| match b {
+            BlockNode::Paragraph { content, .. } => lmdoc_ast::inlines_to_plain_text(content).contains("$ 100 到 $ 200"),
+            _ => false,
+        }));
+        // Multi-line `$$ \begin{aligned} ... \end{aligned} $$` parsed as MathBlock
+        assert!(res.document.content.iter().any(|b| match b {
+            BlockNode::MathBlock { latex } => latex.contains(r"\begin{aligned}") && latex.contains("d &= e"),
+            _ => false,
+        }));
+        // Unicode em-dash table separator parsed & `附表 S1：` absorbed
+        assert!(res.document.content.iter().any(|b| match b {
+            BlockNode::Table { caption, rows } => {
+                caption.as_deref() == Some("附表 S1：性能数据") && rows.len() == 2
+            }
+            _ => false,
+        }));
+    }
+}
