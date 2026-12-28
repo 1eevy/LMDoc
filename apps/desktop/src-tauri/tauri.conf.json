@@ -20,6 +20,7 @@
         "minHeight": 680,
         "visible": false,
         "backgroundColor": "#dfe3ea",
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider --disable-background-networking --no-first-run --no-default-browser-check",
         "titleBarStyle": "Overlay",
         "hiddenTitle": true
       }

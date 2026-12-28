@@ -653,6 +653,7 @@ fn encode_base64(bytes: &[u8]) -> String {
 /// so the local image cache never grows unboundedly across long-term desktop usage.
 fn prune_image_cache_background() {
     std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(5));
         const MAX_AGE_SECS: u64 = 30 * 24 * 3600;
         const MAX_TOTAL_BYTES: u64 = 300 * 1024 * 1024;
         let dir = image_cache_dir();

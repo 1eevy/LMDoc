@@ -159,7 +159,50 @@ const DEFAULT_THEME_BUNDLE: ThemeBundle = {
     code: { font_size_pt: 9, background_hex: "F6F8FA", border_hex: "D0D7DE", inline_code_box: false },
     header_footer: { show_header: true, header_text: "", show_page_numbers: true },
   },
-  css: "",
+  css: `/* LMDoc ThemeSpec: academic */
+:root {
+  --lmdoc-paper-width: 210mm;
+  --lmdoc-paper-height: 297mm;
+  --lmdoc-margin-top: 25.4mm;
+  --lmdoc-margin-bottom: 25.4mm;
+  --lmdoc-margin-left: 31.7mm;
+  --lmdoc-margin-right: 31.7mm;
+  --lmdoc-font-body: "Times New Roman", "SimSun", serif;
+  --lmdoc-font-heading: "Times New Roman", "SimHei", sans-serif;
+  --lmdoc-font-mono: "Consolas", "SimSun", monospace;
+  --lmdoc-body-size: 10.5pt;
+  --lmdoc-body-line-height: 1.5;
+  --lmdoc-body-indent: 2em;
+  --lmdoc-body-space-after: 4pt;
+  --lmdoc-body-color: #1A1A1A;
+  --lmdoc-body-align: justify;
+  --lmdoc-h1-size: 15pt;
+  --lmdoc-h1-weight: 700;
+  --lmdoc-h1-color: #111111;
+  --lmdoc-h1-space-before: 14pt;
+  --lmdoc-h1-space-after: 8pt;
+  --lmdoc-h2-size: 14pt;
+  --lmdoc-h2-weight: 700;
+  --lmdoc-h2-color: #111111;
+  --lmdoc-h2-space-before: 12pt;
+  --lmdoc-h2-space-after: 6pt;
+  --lmdoc-h3-size: 12pt;
+  --lmdoc-h3-weight: 700;
+  --lmdoc-h3-color: #111111;
+  --lmdoc-h3-space-before: 10pt;
+  --lmdoc-h3-space-after: 4pt;
+  --lmdoc-h4-size: 10.5pt;
+  --lmdoc-h4-weight: 700;
+  --lmdoc-h4-color: #111111;
+  --lmdoc-h4-space-before: 8pt;
+  --lmdoc-h4-space-after: 4pt;
+  --lmdoc-table-border-color: #000000;
+  --lmdoc-table-header-bg: transparent;
+  --lmdoc-table-font-size: 9.5pt;
+  --lmdoc-code-size: 9pt;
+  --lmdoc-code-bg: #F6F8FA;
+  --lmdoc-code-border: #D0D7DE;
+}`,
 };
 
 let availableThemes: ThemeListItem[] = [];
@@ -2598,19 +2641,28 @@ function boot(): void {
       });
       canvasResizeObserver.observe(canvasEl);
     }
-    const revealWindow = () => {
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          void invoke("show_main_window").catch(() => {});
-        });
-      });
-    };
+    // Zero-IPC first paint: apply built-in academic CSS synchronously before revealing the window
+    let styleEl = document.getElementById("lmdoc-theme-vars");
+    if (!styleEl) {
+      styleEl = document.createElement("style");
+      styleEl.id = "lmdoc-theme-vars";
+      document.head.appendChild(styleEl);
+    }
+    styleEl.textContent = DEFAULT_THEME_BUNDLE.css;
 
-    const themeReady = refreshThemeCatalog()
-      .then(() => applyTheme(currentThemeId, view))
-      .catch(() => {});
-    const maxWait = new Promise<void>((resolve) => window.setTimeout(resolve, 350));
-    void Promise.race([themeReady, maxWait]).finally(revealWindow);
+    requestAnimationFrame(() => {
+      void invoke("show_main_window").catch(() => {});
+    });
+
+    // Sync custom themes asynchronously after first paint without blocking startup
+    window.setTimeout(() => {
+      void refreshThemeCatalog().then((list) => {
+        const active = list.find((item) => item.spec.id === currentThemeId);
+        if (active?.is_customized) {
+          void applyTheme(currentThemeId, view);
+        }
+      });
+    }, 0);
 
     checkDraftRecovery(view);
   } catch (err) {

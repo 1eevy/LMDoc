@@ -443,29 +443,45 @@ export class FigureNodeView implements NodeView {
     const seq = ++this.renderSeq;
     const id = `lmdoc-mmd-${++mermaidCounter}`;
     svgHost.textContent = t("正在渲染 Mermaid 图形…", "Rendering Mermaid diagram…");
-    void getMermaid()
-      .then((mermaid) => mermaid.render(id, source))
-      .then(({ svg }) => {
-        if (this.destroyed || seq !== this.renderSeq) return;
-        svgHost.innerHTML = svg;
-        const svgEl = svgHost.querySelector("svg");
-        if (svgEl) {
-          void rasterizeSvgToPngDataUrl(svgEl).then((pngDataUrl) => {
-            if (this.destroyed || seq !== this.renderSeq) return;
-            if (pngDataUrl) {
-              this.dom.dataset.renderedPng = pngDataUrl;
-            }
-          });
-        }
-      })
-      .catch((err) => {
-        document.getElementById(`d${id}`)?.remove();
-        if (this.destroyed || seq !== this.renderSeq) return;
-        svgHost.textContent = t(
-          `Mermaid 渲染失败: ${String(err)}`,
-          `Mermaid render error: ${String(err)}`
-        );
-      });
+
+    const scheduleIdle = (cb: () => void) => {
+      const ric = (window as unknown as { requestIdleCallback?: (fn: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+      if (typeof ric === "function") {
+        ric(cb, { timeout: 250 });
+      } else {
+        window.setTimeout(cb, 60);
+      }
+    };
+
+    scheduleIdle(() => {
+      if (this.destroyed || seq !== this.renderSeq) return;
+      void getMermaid()
+        .then((mermaid) => mermaid.render(id, source))
+        .then(({ svg }) => {
+          if (this.destroyed || seq !== this.renderSeq) return;
+          svgHost.innerHTML = svg;
+          const svgEl = svgHost.querySelector("svg");
+          if (svgEl) {
+            scheduleIdle(() => {
+              if (this.destroyed || seq !== this.renderSeq) return;
+              void rasterizeSvgToPngDataUrl(svgEl).then((pngDataUrl) => {
+                if (this.destroyed || seq !== this.renderSeq) return;
+                if (pngDataUrl) {
+                  this.dom.dataset.renderedPng = pngDataUrl;
+                }
+              });
+            });
+          }
+        })
+        .catch((err) => {
+          document.getElementById(`d${id}`)?.remove();
+          if (this.destroyed || seq !== this.renderSeq) return;
+          svgHost.textContent = t(
+            `Mermaid 渲染失败: ${String(err)}`,
+            `Mermaid render error: ${String(err)}`
+          );
+        });
+    });
   }
 
   private renderSvg(widthPct: number | null, align: FigureAlign): void {
