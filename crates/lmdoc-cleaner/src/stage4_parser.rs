@@ -1181,13 +1181,18 @@ fn html_cell_body_to_inline_md(raw: &str) -> String {
     let br = BR_RE.get_or_init(|| Regex::new(r"(?i)<br\s*/?>").unwrap());
     s = br.replace_all(&s, "__LMDOC_BR__").into_owned();
 
-    s = s
-        .replace("<sup>", "__LMDOC_SUP_O__")
-        .replace("</sup>", "__LMDOC_SUP_C__")
-        .replace("<sub>", "__LMDOC_SUB_O__")
-        .replace("</sub>", "__LMDOC_SUB_C__")
-        .replace("<u>", "__LMDOC_U_O__")
-        .replace("</u>", "__LMDOC_U_C__");
+    static SUP_O_RE: OnceLock<Regex> = OnceLock::new();
+    static SUP_C_RE: OnceLock<Regex> = OnceLock::new();
+    static SUB_O_RE: OnceLock<Regex> = OnceLock::new();
+    static SUB_C_RE: OnceLock<Regex> = OnceLock::new();
+    static U_O_RE: OnceLock<Regex> = OnceLock::new();
+    static U_C_RE: OnceLock<Regex> = OnceLock::new();
+    s = SUP_O_RE.get_or_init(|| Regex::new(r"(?i)<sup\b[^>]*>").unwrap()).replace_all(&s, "__LMDOC_SUP_O__").into_owned();
+    s = SUP_C_RE.get_or_init(|| Regex::new(r"(?i)</sup>").unwrap()).replace_all(&s, "__LMDOC_SUP_C__").into_owned();
+    s = SUB_O_RE.get_or_init(|| Regex::new(r"(?i)<sub\b[^>]*>").unwrap()).replace_all(&s, "__LMDOC_SUB_O__").into_owned();
+    s = SUB_C_RE.get_or_init(|| Regex::new(r"(?i)</sub>").unwrap()).replace_all(&s, "__LMDOC_SUB_C__").into_owned();
+    s = U_O_RE.get_or_init(|| Regex::new(r"(?i)<u\b[^>]*>").unwrap()).replace_all(&s, "__LMDOC_U_O__").into_owned();
+    s = U_C_RE.get_or_init(|| Regex::new(r"(?i)</u>").unwrap()).replace_all(&s, "__LMDOC_U_C__").into_owned();
 
     let other = OTHER_TAG_RE.get_or_init(|| Regex::new(r"<[^>]+>").unwrap());
     s = other.replace_all(&s, "").into_owned();
@@ -1261,8 +1266,8 @@ fn parse_inlines_with_marks(
             let next = rest.as_bytes()[1];
             if matches!(
                 next,
-                b'$' | b'*' | b'`' | b'[' | b']' | b'~' | b'\\' | b'_' | b'<' | b'>' | b'#'
-                    | b'+' | b'-' | b'.' | b'!' | b'(' | b')' | b'|' | b'{' | b'}'
+                b'$' | b'*' | b'`' | b'[' | b']' | b'~' | b'^' | b'=' | b'\\' | b'_' | b'<' | b'>'
+                    | b'#' | b'+' | b'-' | b'.' | b'!' | b'(' | b')' | b'|' | b'{' | b'}'
             ) {
                 plain_buf.push(next as char);
                 i += 2;

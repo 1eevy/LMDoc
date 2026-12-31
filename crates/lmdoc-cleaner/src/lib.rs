@@ -648,4 +648,62 @@ E_{\\text{总}} = \\frac{1}{2} m v^2\n\n\
         assert!(math_latex.contains(r"\forall x\in\mathbb{R}^{n}"), "got: {math_latex}");
         assert!(math_latex.contains(r"\Rightarrow x \notin \emptyset"), "got: {math_latex}");
     }
+
+    #[test]
+    fn adversarial_pass4_currency_before_bare_paren_orphan_hr_html_table_sup_and_escapes() {
+        // 1. Bare `$100` before Gemini bare-paren formula must NOT block `( f(x) = \frac{1}{x} )` recovery;
+        //    trailing orphan `---` before a stripped AI pleasantry must be removed;
+        //    `\^` and `\=` escapes must render literally without triggering superscript/highlight;
+        //    HTML table `<sup class="ref">` / `<SUB>` must preserve Superscript/Subscript marks.
+        let md = "\
+预算 $100 时满足 ( f(x) = \\frac{1}{x} )，且 2\\^3 与 \\==原文\\== 保持字面值。\n\n\
+<table><tr><th>指标</th><th>化学式</th></tr><tr><td>注<sup class=\"ref\">1</sup></td><td>H<SUB class=\"c\">2</SUB>O</td></tr></table>\n\n\
+---\n\n\
+希望这对您有帮助！";
+
+        let res = clean_markdown(md, &CleanOptions::default());
+        assert!(res.document.validate().is_ok());
+
+        // Bare-paren formula recovered despite preceding bare `$100`
+        assert!(
+            res.normalized_markdown.contains(r"$f(x) = \frac{1}{x}$"),
+            "currency blocked bare-paren latex: {}",
+            res.normalized_markdown
+        );
+        // Orphan trailing `---` stripped along with AI pleasantry
+        assert!(
+            !res.normalized_markdown.trim_end().ends_with("---"),
+            "orphan trailing HR leaked: {}",
+            res.normalized_markdown
+        );
+        // Escaped `\^` and `\=` stayed literal (no Superscript or Highlight on `3` / `原文`)
+        let BlockNode::Paragraph { content: p_inlines, .. } = &res.document.content[0] else {
+            panic!("expected paragraph");
+        };
+        let p_plain = lmdoc_ast::inlines_to_plain_text(p_inlines);
+        assert!(p_plain.contains("2^3"), "escaped caret broken: {p_plain}");
+        assert!(p_plain.contains("==原文=="), "escaped highlight broken: {p_plain}");
+        assert!(!p_inlines.iter().any(|n| matches!(
+            n,
+            InlineNode::Text { marks, .. } if marks.iter().any(|m| matches!(m, Mark::Highlight { .. } | Mark::Superscript))
+        )));
+
+        // HTML table `<sup class="ref">1</sup>` and `<SUB class="c">2</SUB>` preserved as native marks
+        let table = res
+            .document
+            .content
+            .iter()
+            .find(|b| matches!(b, BlockNode::Table { .. }))
+            .expect("html table expected");
+        if let BlockNode::Table { rows, .. } = table {
+            assert!(rows[1].cells[0].content.iter().any(|n| matches!(
+                n,
+                InlineNode::Text { text, marks } if text == "1" && marks.contains(&Mark::Superscript)
+            )));
+            assert!(rows[1].cells[1].content.iter().any(|n| matches!(
+                n,
+                InlineNode::Text { text, marks } if text == "2" && marks.contains(&Mark::Subscript)
+            )));
+        }
+    }
 }

@@ -577,6 +577,7 @@ fn trim_ai_pleasantries(lines: &mut Vec<String>, stats: &mut CleanStats) {
     }
 
     // Trim trailing empty lines + AI closer (never delete the only remaining line)
+    let mut stripped_trailing = false;
     while let Some(last) = lines.last() {
         let t = last.trim();
         if t.is_empty() {
@@ -589,9 +590,31 @@ fn trim_ai_pleasantries(lines: &mut Vec<String>, stats: &mut CleanStats) {
         {
             lines.pop();
             stats.stripped_pleasantry_lines += 1;
+            stripped_trailing = true;
             continue;
         }
         break;
+    }
+
+    // If a trailing AI closer was stripped, also remove any dangling separator HR (`---`/`***`/`___`)
+    // that only existed to separate the main answer from the follow-up offer.
+    if stripped_trailing {
+        while let Some(last) = lines.last() {
+            let t = last.trim();
+            if t.is_empty() {
+                lines.pop();
+                continue;
+            }
+            let is_hr = t.len() >= 3
+                && (t.chars().all(|c| c == '-' || c == ' ') && t.matches('-').count() >= 3
+                    || t.chars().all(|c| c == '*' || c == ' ') && t.matches('*').count() >= 3
+                    || t.chars().all(|c| c == '_' || c == ' ') && t.matches('_').count() >= 3);
+            if is_hr && non_empty_count(lines) > 1 {
+                lines.pop();
+                continue;
+            }
+            break;
+        }
     }
 }
 

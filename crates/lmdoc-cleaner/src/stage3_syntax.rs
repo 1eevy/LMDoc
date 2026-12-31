@@ -483,33 +483,26 @@ fn looks_like_bare_standalone_latex_line(trimmed: &str) -> bool {
     prose_words <= 2
 }
 
-/// Returns true if `byte_pos` lies strictly inside an unescaped `$...$` or `$$...$$` math span in `s`.
+/// Returns true if `byte_pos` lies strictly inside a genuine `$...$` or `$$...$$` math span in `s`,
+/// using the currency-aware span detector so bare `$100` never blocks recovery of later formulas.
 fn is_inside_dollar_math(s: &str, byte_pos: usize) -> bool {
     let bytes = s.as_bytes();
     let limit = byte_pos.min(bytes.len());
     let mut i = 0usize;
-    let mut in_single = false;
-    let mut in_double = false;
     while i < limit {
-        if bytes[i] == b'\\' {
-            i += 2;
-            continue;
-        }
         if bytes[i] == b'$' {
-            if !in_single && i + 1 < bytes.len() && bytes[i + 1] == b'$' {
-                in_double = !in_double;
-                i += 2;
-                continue;
-            }
-            if !in_double {
-                in_single = !in_single;
-                i += 1;
+            if let Some(end) = find_math_span_end_for_bold(s, i) {
+                if byte_pos > i && byte_pos < end {
+                    return true;
+                }
+                i = end;
                 continue;
             }
         }
-        i += 1;
+        let ch = s[i..].chars().next().unwrap();
+        i += ch.len_utf8();
     }
-    in_single || in_double
+    false
 }
 
 fn normalize_plain_segment(seg: &str, stats: &mut CleanStats) -> String {
