@@ -341,7 +341,7 @@ fn strip_heading_prefix_inlines(content: &mut Vec<InlineNode>) -> bool {
     // - Chapter/Section labels: `第1章 `, `第一章：`, `第 1 章 `
     let re = HEADING_NUM_RE.get_or_init(|| {
         Regex::new(
-            r"^(?:\d+\.\d+(?:\.\d+)*\.?\s+|\d{1,3}[.）)]\s+|\d{1,3}、\s*|[一二三四五六七八九十]+(?:、\s*|\.\s+)|[（(][一二三四五六七八九十\d]+[）)]\s*|第\s*[一二三四五六七八九十\d]+\s*[章节部分篇]\s*(?:[:：.\-]\s*|\s+)|(?i)(?:Chapter|Section|Part)\s+\d+(?:\.\d+)*\s*[:：.\-]?\s+)",
+            r"^(?:\d+\.\d+(?:\.\d+)*\.?\s+|\d{1,3}[.）)]\s+|\d{1,3}、\s*|[一二三四五六七八九十]+(?:、\s*|\.\s+)|[（(【][一二三四五六七八九十\d]+[）)】]\s*|第\s*[一二三四五六七八九十\d]+\s*[章节部分篇]\s*(?:[:：.\-]\s*|\s+)|(?i)(?:Chapter|Section|Part)\s+\d+(?:\.\d+)*\s*[:：.\-]?\s+)",
         )
         .unwrap()
     });
@@ -373,7 +373,7 @@ fn strip_heading_prefix_inlines(content: &mut Vec<InlineNode>) -> bool {
     if content.len() >= 2 {
         let bare_re = BARE_NUM_NODE_RE.get_or_init(|| {
             Regex::new(
-                r"^(?:\d+\.\d+(?:\.\d+)*\.?|\d{1,3}[.、）)]|[一二三四五六七八九十]+[、.]|[（(][一二三四五六七八九十\d]+[）)]|第\s*[一二三四五六七八九十\d]+\s*[章节部分篇][:：.\-]?)$",
+                r"^(?:\d+\.\d+(?:\.\d+)*\.?|\d{1,3}[.、）)]|[一二三四五六七八九十]+[、.]|[（(【][一二三四五六七八九十\d]+[）)】]|第\s*[一二三四五六七八九十\d]+\s*[章节部分篇][:：.\-]?)$",
             )
             .unwrap()
         });
@@ -495,7 +495,7 @@ fn is_table_caption(text: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
         Regex::new(
-            r"^(?:(?:附)?表\s*[Ss]?\d+(?:[.-]\d+)*|Table\s+[Ss]?\d+(?:[.-]\d+)*)\s*[:：.\s]\s*(.+)$",
+            r"^(?:(?:附)?表\s*[Ss]?\d+(?:[.-]\d+)*[a-zA-Z]?|Table\s+[Ss]?\d+(?:[.-]\d+)*[a-zA-Z]?)\s*[:：.\s]\s*(.+)$",
         )
         .unwrap()
     });
@@ -512,7 +512,7 @@ fn is_figure_caption(text: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
         Regex::new(
-            r"^(?:(?:附)?图\s*[Ss]?\d+(?:[.-]\d+)*|Fig(?:ure)?\.?\s*[Ss]?\d+(?:[.-]\d+)*)\s*[:：.\s]\s*(.+)$",
+            r"^(?:(?:附)?图\s*[Ss]?\d+(?:[.-]\d+)*[a-zA-Z]?|Fig(?:ure)?\.?\s*[Ss]?\d+(?:[.-]\d+)*[a-zA-Z]?)\s*[:：.\s]\s*(.+)$",
         )
         .unwrap()
     });

@@ -788,16 +788,26 @@ fn repair_paired_bold_boundaries(input: &str, stats: &mut CleanStats) -> String 
             }
         }
 
-        // Match opening `**` (not `***` and not escaped `\**`)
-        if input[i..].starts_with("**")
-            && !input[i..].starts_with("***")
-            && (i == 0 || bytes[i - 1] != b'*' && bytes[i - 1] != b'\\')
-        {
-            let body_start = i + 2;
-            // Find matching closing `**` (not `***`), skipping genuine `$...$` spans
+        // Match opening `***` or `**` (not `****` and not escaped `\**`)
+        let star_len = if i == 0 || (bytes[i - 1] != b'*' && bytes[i - 1] != b'\\') {
+            if input[i..].starts_with("***") && !input[i..].starts_with("****") {
+                3usize
+            } else if input[i..].starts_with("**") && !input[i..].starts_with("***") {
+                2usize
+            } else {
+                0usize
+            }
+        } else {
+            0usize
+        };
+        if star_len > 0 {
+            let delim = if star_len == 3 { "***" } else { "**" };
+            let longer = if star_len == 3 { "****" } else { "***" };
+            let body_start = i + star_len;
+            // Find matching closing delimiter of identical width, skipping genuine `$...$` spans
             let mut j = body_start;
             let mut close_pos = None;
-            while j + 1 < bytes.len() {
+            while j + star_len <= bytes.len() {
                 if bytes[j] == b'\n' {
                     break;
                 }
@@ -807,8 +817,8 @@ fn repair_paired_bold_boundaries(input: &str, stats: &mut CleanStats) -> String 
                         continue;
                     }
                 }
-                if input[j..].starts_with("**")
-                    && !input[j..].starts_with("***")
+                if input[j..].starts_with(delim)
+                    && !input[j..].starts_with(longer)
                     && bytes[j - 1] != b'*'
                     && bytes[j - 1] != b'\\'
                 {
@@ -838,19 +848,18 @@ fn repair_paired_bold_boundaries(input: &str, stats: &mut CleanStats) -> String 
                         let lead = &inner[..lead_len];
                         let trail = &inner[inner.len() - trail_len..];
                         out.push_str(lead);
-                        out.push_str("**");
+                        out.push_str(delim);
                         out.push_str(trimmed);
-                        out.push_str("**");
+                        out.push_str(delim);
                         out.push_str(trail);
                         stats.repaired_cjk_bolds += 1;
-                        i = end + 2;
+                        i = end + star_len;
                         continue;
                     }
                 }
-                // Valid paired bold span: copy verbatim and advance past closing `**` so it never
-                // cross-pairs with a subsequent `**...**` span on the same line!
-                out.push_str(&input[i..end + 2]);
-                i = end + 2;
+                // Valid paired bold/bold-italic span: copy verbatim and advance past closing delim
+                out.push_str(&input[i..end + star_len]);
+                i = end + star_len;
                 continue;
             }
         }

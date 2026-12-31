@@ -458,6 +458,41 @@ function unwrapInlineMathInText(latex: string): string {
   return out;
 }
 
+const UNICODE_MATH_SYMBOL_MAP: Record<string, string> = {
+  "ℝ": "\\mathbb{R}",
+  "ℂ": "\\mathbb{C}",
+  "ℤ": "\\mathbb{Z}",
+  "ℕ": "\\mathbb{N}",
+  "ℚ": "\\mathbb{Q}",
+  "∅": "\\emptyset",
+  "∞": "\\infty",
+  "∀": "\\forall",
+  "∃": "\\exists",
+  "∈": "\\in",
+  "∉": "\\notin",
+  "⊆": "\\subseteq",
+  "⊂": "\\subset",
+  "∪": "\\cup",
+  "∩": "\\cap",
+  "⇒": "\\Rightarrow",
+  "⇐": "\\Leftarrow",
+  "⇔": "\\Leftrightarrow",
+  "→": "\\to",
+  "←": "\\leftarrow",
+  "↔": "\\leftrightarrow",
+  "≤": "\\le",
+  "≥": "\\ge",
+  "≠": "\\ne",
+  "≈": "\\approx",
+  "±": "\\pm",
+  "∓": "\\mp",
+  "×": "\\times",
+  "÷": "\\div",
+  "·": "\\cdot",
+  "∇": "\\nabla",
+  "∂": "\\partial",
+};
+
 function normalizeUnicodeOutsideText(latex: string): string {
   let out = "";
   let i = 0;
@@ -495,6 +530,15 @@ function normalizeUnicodeOutsideText(latex: string): string {
         i += 1;
       }
       out += out.endsWith("_") ? `{${sub}}` : `_{${sub}}`;
+      continue;
+    }
+    const mappedSym = UNICODE_MATH_SYMBOL_MAP[ch];
+    if (mappedSym) {
+      out += mappedSym;
+      if (!mappedSym.endsWith("}") && i + 1 < latex.length && /[A-Za-z]/.test(latex[i + 1])) {
+        out += " ";
+      }
+      i += 1;
       continue;
     }
     switch (ch) {

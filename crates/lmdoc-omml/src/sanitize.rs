@@ -182,13 +182,52 @@ fn split_text_with_inline_math(prefix_cmd: &str, body: &str) -> String {
 /// (`′`/`″`/`‴`), common vulgar fractions (`½`/`⅓`/`⅔`/`¼`/`¾`), and all Unicode superscript/subscript
 /// characters (`²`, `³`, `⁻¹`, `⁺`, `ᵀ`, `ⁿ`, `₂`, `₁₄`, `ₛ`, `ᵢ`, `ᵦ`, etc.)
 /// ONLY outside `\text{...}` / `\textrm{...}` / `\mbox{...}` / `\hbox{...}` groups.
+fn unicode_math_symbol_to_latex(c: char) -> Option<&'static str> {
+    match c {
+        'ℝ' => Some(r"\mathbb{R}"),
+        'ℂ' => Some(r"\mathbb{C}"),
+        'ℤ' => Some(r"\mathbb{Z}"),
+        'ℕ' => Some(r"\mathbb{N}"),
+        'ℚ' => Some(r"\mathbb{Q}"),
+        '∅' => Some(r"\emptyset"),
+        '∞' => Some(r"\infty"),
+        '∀' => Some(r"\forall"),
+        '∃' => Some(r"\exists"),
+        '∈' => Some(r"\in"),
+        '∉' => Some(r"\notin"),
+        '⊆' => Some(r"\subseteq"),
+        '⊂' => Some(r"\subset"),
+        '∪' => Some(r"\cup"),
+        '∩' => Some(r"\cap"),
+        '⇒' => Some(r"\Rightarrow"),
+        '⇐' => Some(r"\Leftarrow"),
+        '⇔' => Some(r"\Leftrightarrow"),
+        '→' => Some(r"\to"),
+        '←' => Some(r"\leftarrow"),
+        '↔' => Some(r"\leftrightarrow"),
+        '≤' => Some(r"\le"),
+        '≥' => Some(r"\ge"),
+        '≠' => Some(r"\ne"),
+        '≈' => Some(r"\approx"),
+        '±' => Some(r"\pm"),
+        '∓' => Some(r"\mp"),
+        '×' => Some(r"\times"),
+        '÷' => Some(r"\div"),
+        '·' => Some(r"\cdot"),
+        '∇' => Some(r"\nabla"),
+        '∂' => Some(r"\partial"),
+        _ => None,
+    }
+}
+
 fn normalize_ocr_unicode_outside_text(input: &str) -> String {
     let needs_work = input.chars().any(|c| {
         matches!(
             c,
             '＝' | '＋' | '－' | '＜' | '＞' | '（' | '）' | '［' | '］' | '，' | '：' | '；'
                 | '／' | '｜' | '！' | '−' | '′' | '″' | '‴' | '½' | '⅓' | '⅔' | '¼' | '¾'
-        ) || unicode_superscript_to_latex(c).is_some()
+        ) || unicode_math_symbol_to_latex(c).is_some()
+            || unicode_superscript_to_latex(c).is_some()
             || unicode_subscript_to_latex(c).is_some()
     });
     if !needs_work {
@@ -268,6 +307,19 @@ fn normalize_ocr_unicode_outside_text(input: &str) -> String {
             out.push_str(&sub);
             out.push('}');
             i = j;
+            continue;
+        }
+        if let Some(cmd) = unicode_math_symbol_to_latex(chars[i]) {
+            out.push_str(cmd);
+            if !cmd.ends_with('}')
+                && chars
+                    .get(i + 1)
+                    .map(|c| c.is_ascii_alphabetic())
+                    .unwrap_or(false)
+            {
+                out.push(' ');
+            }
+            i += 1;
             continue;
         }
         match chars[i] {

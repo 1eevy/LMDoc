@@ -582,4 +582,70 @@ E_{\\text{总}} = \\frac{1}{2} m v^2\n\n\
             BlockNode::Table { rows, .. } if rows.len() == 2 && rows[0].cells.len() == 2
         )));
     }
+
+    #[test]
+    fn adversarial_pass3_pre_lines_nested_fence_triple_star_brackets_and_unicode_math() {
+        // 1. Stage 1: <pre> with <div class="line"> + <br> AND nested ``` inside code must preserve
+        //    newlines and dynamically use a 4-backtick fence!
+        let html = r#"<pre><code class="language-markdown"><div class="line">```python</div><div class="line">print(1)<br/>print(2)</div><div class="line">```</div></code></pre>"#;
+        let html_res = clean_clipboard(
+            &ClipboardInput::from_clipboard("print(1)", Some(html.to_string())),
+            &CleanOptions::default(),
+        );
+        assert!(html_res.stats.used_html_track);
+        let code_block = html_res
+            .document
+            .content
+            .iter()
+            .find_map(|b| match b {
+                BlockNode::CodeBlock { language, code } => Some((language.as_deref(), code.as_str())),
+                _ => None,
+            })
+            .expect("code block must survive nested backticks");
+        assert_eq!(code_block.0, Some("markdown"));
+        assert!(code_block.1.contains("```python\nprint(1)\nprint(2)\n```"), "got: {:?}", code_block.1);
+
+        // 2. Stages 3 & 5 + OMML: triple-star space-padded bold-italic, 【一】 heading number,
+        //    sub-table caption `表 1a：`, and Unicode blackboard-bold/set/logic symbols in math
+        let md = "\
+## 【一】 核心方法\n\n\
+包含 *** 关键结论 *** 以及公式 $∀x∈ℝⁿ, x² ≥ 0 ⇒ x ∉ ∅$。\n\n\
+表 1a：子实验对比\n\
+| 组别 | 数值 |\n\
+| --- | --- |\n\
+| A | 1 |\n";
+
+        let res = clean_markdown(md, &CleanOptions::default());
+        assert!(res.document.validate().is_ok());
+        assert!(matches!(
+            &res.document.content[0],
+            BlockNode::Heading { level: 2, content, .. }
+                if lmdoc_ast::inlines_to_plain_text(content) == "核心方法"
+        ));
+        assert!(
+            res.normalized_markdown.contains("***关键结论***"),
+            "triple star bold-italic not repaired: {}",
+            res.normalized_markdown
+        );
+        assert!(res.document.content.iter().any(|b| matches!(
+            b,
+            BlockNode::Table { caption, .. } if caption.as_deref() == Some("表 1a：子实验对比")
+        )));
+        let math_latex = res
+            .document
+            .content
+            .iter()
+            .filter_map(|b| match b {
+                BlockNode::Paragraph { content, .. } => Some(content),
+                _ => None,
+            })
+            .flatten()
+            .find_map(|n| match n {
+                InlineNode::MathInline { latex } => Some(latex.as_str()),
+                _ => None,
+            })
+            .expect("inline math expected");
+        assert!(math_latex.contains(r"\forall x\in\mathbb{R}^{n}"), "got: {math_latex}");
+        assert!(math_latex.contains(r"\Rightarrow x \notin \emptyset"), "got: {math_latex}");
+    }
 }

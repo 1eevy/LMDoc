@@ -280,12 +280,20 @@ fn html_to_clean_markdown(html: &str, stats: &mut CleanStats) -> String {
         .into_owned();
 
     // 6. Protect <pre>...<code>...</code>...</pre> code blocks BEFORE inline <code> conversion
+    //    - Convert <br> and block line wrappers (</div>, </p>, </li>, </tr>) to newlines BEFORE stripping
+    //      tags so VS Code / Monaco / Shiki / Notion / Feishu line-wrapped code never collapses to 1 line.
+    //    - Choose fence length > max contiguous backticks in code so nested ``` never breaks the fence.
     let mut saved_code_blocks: Vec<String> = Vec::new();
     let pre_code = PRE_CODE_RE
         .get_or_init(|| Regex::new(r"(?is)<pre\b([^>]*)>(.*?)</pre>").unwrap());
     let lang_class = LANG_CLASS_RE
         .get_or_init(|| Regex::new(r#"(?i)(?:language-|lang-)([a-z0-9_+#.-]+)"#).unwrap());
     let other_tag = OTHER_TAG_RE.get_or_init(|| Regex::new(r"<[^>]+>").unwrap());
+    static PRE_BR_RE: OnceLock<Regex> = OnceLock::new();
+    static PRE_LINE_END_RE: OnceLock<Regex> = OnceLock::new();
+    let pre_br = PRE_BR_RE.get_or_init(|| Regex::new(r"(?i)<br\s*/?>").unwrap());
+    let pre_line_end =
+        PRE_LINE_END_RE.get_or_init(|| Regex::new(r"(?i)</(?:div|p|li|tr)>([^\n])").unwrap());
 
     s = pre_code
         .replace_all(&s, |caps: &regex::Captures| {
@@ -296,9 +304,25 @@ fn html_to_clean_markdown(html: &str, stats: &mut CleanStats) -> String {
                 .or_else(|| lang_class.captures(pre_attrs))
                 .map(|c| c[1].to_string())
                 .unwrap_or_default();
-            let raw_code = decode_html_entities(&other_tag.replace_all(inner, ""));
+            let with_br = pre_br.replace_all(inner, "\n");
+            let with_lines = pre_line_end.replace_all(&with_br, "\n$1");
+            let raw_code = decode_html_entities(&other_tag.replace_all(&with_lines, ""));
+            let body = raw_code.trim_end_matches('\n');
+            let mut max_ticks = 0usize;
+            let mut run = 0usize;
+            for b in body.bytes() {
+                if b == b'`' {
+                    run += 1;
+                    if run > max_ticks {
+                        max_ticks = run;
+                    }
+                } else {
+                    run = 0;
+                }
+            }
+            let fence = "`".repeat(max_ticks.max(2) + 1);
             let idx = saved_code_blocks.len();
-            saved_code_blocks.push(format!("```{lang}\n{}\n```", raw_code.trim_end_matches('\n')));
+            saved_code_blocks.push(format!("{fence}{lang}\n{body}\n{fence}"));
             format!("\n__LMDOC_CODE_BLOCK_{idx}__\n")
         })
         .into_owned();
