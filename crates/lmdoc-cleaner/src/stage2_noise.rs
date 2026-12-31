@@ -20,7 +20,11 @@ pub fn purify_noise(input: &str, opts: &CleanOptions, stats: &mut CleanStats) ->
         .replace(['\r', '\u{2028}'], "\n")
         .replace('\u{2029}', "\n\n")
         .replace(
-            ['\u{200B}', '\u{200C}', '\u{200E}', '\u{200F}', '\u{2060}', '\u{FEFF}', '\u{00AD}'],
+            [
+                '\u{200B}', '\u{200C}', '\u{200E}', '\u{200F}', '\u{2060}', '\u{FEFF}', '\u{00AD}',
+                '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}',
+                '\u{2068}', '\u{2069}',
+            ],
             "",
         )
         .replace(
@@ -44,17 +48,22 @@ pub fn purify_noise(input: &str, opts: &CleanOptions, stats: &mut CleanStats) ->
     let mut active_fence: Option<(u8, usize)> = None;
     let mut active_math_closer: Option<&'static str> = None;
 
-    for (idx, line) in raw_lines.iter().enumerate() {
+    for (idx, raw_line) in raw_lines.iter().enumerate() {
+        let line = if active_fence.is_none() && active_math_closer.is_none() {
+            strip_leading_ideographic_space_before_md(raw_line)
+        } else {
+            *raw_line
+        };
         let trimmed = line.trim();
         if let Some((fc, flen)) = active_fence {
             if is_fence_closer(trimmed, fc, flen) {
                 active_fence = None;
             }
-            lines.push((*line).to_string());
+            lines.push(line.to_string());
             continue;
         } else if let Some(fence) = parse_fence_opener(trimmed) {
             active_fence = Some(fence);
-            lines.push((*line).to_string());
+            lines.push(line.to_string());
             continue;
         }
 
@@ -63,13 +72,13 @@ pub fn purify_noise(input: &str, opts: &CleanOptions, stats: &mut CleanStats) ->
             if trimmed_no_punct == closer || trimmed_no_punct.ends_with(closer) {
                 active_math_closer = None;
             }
-            lines.push((*line).to_string());
+            lines.push(line.to_string());
             continue;
         }
         // Bounded look-ahead for multi-line `$$`, `\[`, `\\[` so unclosed delimiters never swallow the doc
         if let Some(closer) = detect_multiline_math_opener(trimmed, trimmed_no_punct, &raw_lines[idx + 1..]) {
             active_math_closer = Some(closer);
-            lines.push((*line).to_string());
+            lines.push(line.to_string());
             continue;
         }
 
@@ -88,7 +97,7 @@ pub fn purify_noise(input: &str, opts: &CleanOptions, stats: &mut CleanStats) ->
         let mut processed = if opts.strip_web_citations {
             strip_citations_outside_protected_spans(line, stats)
         } else {
-            (*line).to_string()
+            line.to_string()
         };
 
         if opts.normalize_emoji_bullets {
@@ -116,7 +125,7 @@ fn strip_think_blocks_outside_fences(input: &str) -> String {
     static ARTIFACT_TAG_RE: OnceLock<Regex> = OnceLock::new();
     let re = THINK_RE.get_or_init(|| {
         Regex::new(
-            r"(?is)(?:<(?:think|thinking|thought|antThinking)\b[^>]*>.*?</(?:think|thinking|thought|antThinking)>|<grok:render\b[^>]*>.*?</grok:render>|<details\b[^>]*>\s*<summary\b[^>]*>[^<]*(?:Thinking|Thought|深度思考|思考过程)[^<]*</summary>.*?</details>)\s*",
+            r"(?is)(?:<(?:think|thinking|thought|antThinking|reasoning|reflection)\b[^>]*>.*?</(?:think|thinking|thought|antThinking|reasoning|reflection)>|<grok:render\b[^>]*>.*?</grok:render>|<details\b[^>]*>\s*<summary\b[^>]*>[^<]*(?:Thinking|Thought|深度思考|思考过程)[^<]*</summary>.*?</details>)\s*",
         )
         .unwrap()
     });
@@ -222,14 +231,48 @@ fn strip_citations_outside_protected_spans(line: &str, stats: &mut CleanStats) -
     out
 }
 
+/// Strips leading CJK ideographic spaces (`\u{3000}`) ONLY when followed by a Markdown block
+/// marker (`#`, `- `, `* `, `+ `, `1. `, `> `, `|`, `｜`, ```` ``` ````, `~~~`, `$$`) so WPS/WeChat
+/// indented structure still parses while normal `　　` prose paragraph indents remain untouched.
+fn strip_leading_ideographic_space_before_md(line: &str) -> &str {
+    if !line.starts_with('\u{3000}') {
+        return line;
+    }
+    let rest = line.trim_start_matches('\u{3000}');
+    let is_md_block = rest.starts_with('#')
+        || rest.starts_with("- ")
+        || rest.starts_with("* ")
+        || rest.starts_with("+ ")
+        || rest.starts_with("> ")
+        || rest.starts_with('|')
+        || rest.starts_with('｜')
+        || rest.starts_with("```")
+        || rest.starts_with("~~~")
+        || rest.starts_with("$$")
+        || {
+            let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+            digits > 0
+                && digits <= 4
+                && (rest[digits..].starts_with(". ")
+                    || rest[digits..].starts_with(") ")
+                    || rest[digits..].starts_with('、'))
+        };
+    if is_md_block { rest } else { line }
+}
+
 fn strip_citations_in_plain_segment(seg: &str, stats: &mut CleanStats) -> String {
-    if !seg.contains('[') && !seg.contains('【') && !seg.contains('\u{E200}') && !seg.contains("contentReference") {
+    if !seg.contains('[')
+        && !seg.contains('【')
+        && !seg.contains('\u{E200}')
+        && !seg.contains("contentReference")
+        && !seg.contains("turn")
+    {
         return seg.to_string();
     }
     static CITATION_RE: OnceLock<Regex> = OnceLock::new();
     let re = CITATION_RE.get_or_init(|| {
         Regex::new(
-            r"(?:【\d+(?::\d+)?†[^】]*】|\[\d+(?::\d+)?†[^\]]*\]|\[citation:\d+(?:[,，-]\d+)*\]|\[cite:\s*[\d,\s-]+\]|\[cite_(?:start|end)\]|\(\s*\[[^\]\n]{1,60}\]\(https?://[^)\s]*utm_source=(?:chatgpt\.com|openai|perplexity|kimi|deepseek)[^)\s]*\)\s*\)|\[[^\]\n]{1,60}\]\(https?://[^)\s]*utm_source=(?:chatgpt\.com|openai|perplexity|kimi|deepseek)[^)\s]*\)|\[\[\d{1,3}\]\]\(https?://[^)\s]+\)|\(\s*\[\d{1,3}\]\(https?://[^)\s]+\)\s*\)|(?:\[\d{1,3}\]\(https?://[^)\s]+\)){2,}|:?contentReference\[[^\]]+\]\{[^}]*\}|\u{E200}[^\u{E201}]*\u{E201}|\[\^\d+(?:[,，-]\d+)*\^\]|\^\[\d+(?:[,，-]\d+)*\]\^|\[\[\d+(?:[,，\s-]+\d+)*\]\]|(?:\[[1-9]\d{0,2}\]){2,})",
+            r"(?:【\d+(?::\d+)?†[^】]*】|\[\d+(?::\d+)?†[^\]]*\]|【turn\d+(?:search|news|fetch|image|map|product)\d+】|cite(?:turn\d+(?:search|news|fetch|image|map|product)\d+)+|\[citation:\d+(?:[,，-]\d+)*\]|\[cite:\s*[\d,\s-]+\]|\[cite_(?:start|end)\]|\(\s*\[[^\]\n]{1,60}\]\(https?://[^)\s]*utm_source=(?:chatgpt\.com|openai|perplexity|kimi|deepseek)[^)\s]*\)\s*\)|\[[^\]\n]{1,60}\]\(https?://[^)\s]*utm_source=(?:chatgpt\.com|openai|perplexity|kimi|deepseek)[^)\s]*\)|\[\[\d{1,3}\]\]\(https?://[^)\s]+\)|\(\s*\[\d{1,3}\]\(https?://[^)\s]+\)\s*\)|(?:\[\d{1,3}\]\(https?://[^)\s]+\)){2,}|:?contentReference\[[^\]]+\]\{[^}]*\}|\u{E200}[^\u{E201}]*\u{E201}|\[\^\d+(?:[,，-]\d+)*\^\]|\^\[\d+(?:[,，-]\d+)*\]\^|\[\[\d+(?:[,，\s-]+\d+)*\]\]|(?:\[[1-9]\d{0,2}\]){2,})",
         )
         .unwrap()
     });

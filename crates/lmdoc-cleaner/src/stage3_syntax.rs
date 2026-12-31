@@ -186,21 +186,45 @@ pub fn repair_syntax(input: &str, stats: &mut CleanStats) -> String {
             }
         }
 
-        // Detect Markdown table block (standard OR borderless) and pad columns uniformly
-        if i + 1 < lines.len()
-            && is_md_table_candidate_row(trimmed)
-            && is_md_table_separator(lines[i + 1].trim())
+        // Detect Markdown table block (standard, borderless, OR fullwidth-pipe `｜`) and pad columns uniformly
+        let is_fw_table = i + 1 < lines.len()
+            && trimmed.contains('｜')
+            && lines[i + 1].trim().contains('｜')
+            && is_md_table_candidate_row(&normalize_fullwidth_table_pipes(trimmed))
+            && is_md_table_separator(&normalize_fullwidth_table_pipes(lines[i + 1].trim()));
+        if is_fw_table
+            || (i + 1 < lines.len()
+                && is_md_table_candidate_row(trimmed)
+                && is_md_table_separator(lines[i + 1].trim()))
         {
             let mut table_lines = Vec::new();
-            table_lines.push(normalize_line_math_and_bold(lines[i], stats));
-            table_lines.push(lines[i + 1].trim().to_string());
+            let first_row = if is_fw_table {
+                normalize_fullwidth_table_pipes(lines[i])
+            } else {
+                lines[i].to_string()
+            };
+            let sep_row = if is_fw_table {
+                normalize_fullwidth_table_pipes(lines[i + 1].trim())
+            } else {
+                lines[i + 1].trim().to_string()
+            };
+            table_lines.push(normalize_line_math_and_bold(&first_row, stats));
+            table_lines.push(sep_row);
             i += 2;
-            while i < lines.len() && is_md_table_candidate_row(lines[i].trim()) {
+            while i < lines.len() {
                 let t = lines[i].trim();
                 if t.is_empty() || t.starts_with('#') || t.starts_with("```") {
                     break;
                 }
-                table_lines.push(normalize_line_math_and_bold(lines[i], stats));
+                let candidate = if is_fw_table && t.contains('｜') {
+                    normalize_fullwidth_table_pipes(lines[i])
+                } else {
+                    lines[i].to_string()
+                };
+                if !is_md_table_candidate_row(candidate.trim()) {
+                    break;
+                }
+                table_lines.push(normalize_line_math_and_bold(&candidate, stats));
                 i += 1;
             }
             output_lines.extend(repair_md_table_block(&table_lines));
@@ -690,24 +714,77 @@ fn repair_bare_paren_latex(input: &str, stats: &mut CleanStats) -> String {
 /// Pairs opening and closing `**` strictly left-to-right (skipping `$...$` math spans) so two
 /// valid bold spans on the same line (`**A** and **B**`) can NEVER cross-match on the text
 /// between them. Hoists stray inner leading/trailing spaces outside `**...**`.
+/// Normalizes fullwidth pipe `｜` (`\u{FF5C}`) to ASCII `|` outside inline code & math spans.
+fn normalize_fullwidth_table_pipes(line: &str) -> String {
+    if !line.contains('｜') {
+        return line.to_string();
+    }
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '`' {
+            if let Some(span_len) = match_inline_code_chars(&chars, i) {
+                for &c in &chars[i..i + span_len] {
+                    out.push(c);
+                }
+                i += span_len;
+                continue;
+            }
+        }
+        if chars[i] == '$' {
+            if let Some(span_len) = match_inline_math_chars(&chars, i) {
+                for &c in &chars[i..i + span_len] {
+                    out.push(c);
+                }
+                i += span_len;
+                continue;
+            }
+        }
+        out.push(if chars[i] == '｜' { '|' } else { chars[i] });
+        i += 1;
+    }
+    out
+}
+
+/// Returns the byte end of a genuine `$...$` / `$$...$$` math span starting at `start`,
+/// rejecting currency spans like `$100 ... $200` so they never swallow bold markers in between.
+fn find_math_span_end_for_bold(input: &str, start: usize) -> Option<usize> {
+    let prev_bs = input[..start].bytes().rev().take_while(|&b| b == b'\\').count();
+    if !prev_bs.is_multiple_of(2) {
+        return None;
+    }
+    let is_dbl = input[start..].starts_with("$$");
+    let dlen = if is_dbl { 2 } else { 1 };
+    let delim = if is_dbl { "$$" } else { "$" };
+    let rel = input[start + dlen..].find(delim)?;
+    let inner = &input[start + dlen..start + dlen + rel];
+    if !is_dbl {
+        let trimmed = inner.trim();
+        let has_latex = trimmed.contains('\\')
+            || trimmed.contains('=')
+            || trimmed.contains('^')
+            || trimmed.contains('_');
+        let starts_digit = trimmed.starts_with(|c: char| c.is_ascii_digit());
+        if (starts_digit && !has_latex) || contains_cjk_outside_text(trimmed) {
+            return None;
+        }
+    }
+    Some(start + dlen + rel + dlen)
+}
+
 fn repair_paired_bold_boundaries(input: &str, stats: &mut CleanStats) -> String {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
     let mut i = 0usize;
 
     while i < bytes.len() {
-        // Skip valid `$...$` / `$$...$$` math spans untouched
+        // Skip valid `$...$` / `$$...$$` math spans untouched (never swallowing currency ranges)
         if bytes[i] == b'$' {
-            let prev_bs = input[..i].bytes().rev().take_while(|&b| b == b'\\').count();
-            if prev_bs.is_multiple_of(2) {
-                let is_dbl = input[i..].starts_with("$$");
-                let dlen = if is_dbl { 2 } else { 1 };
-                if let Some(rel) = input[i + dlen..].find(if is_dbl { "$$" } else { "$" }) {
-                    let end = i + dlen + rel + dlen;
-                    out.push_str(&input[i..end]);
-                    i = end;
-                    continue;
-                }
+            if let Some(end) = find_math_span_end_for_bold(input, i) {
+                out.push_str(&input[i..end]);
+                i = end;
+                continue;
             }
         }
 
@@ -717,7 +794,7 @@ fn repair_paired_bold_boundaries(input: &str, stats: &mut CleanStats) -> String 
             && (i == 0 || bytes[i - 1] != b'*' && bytes[i - 1] != b'\\')
         {
             let body_start = i + 2;
-            // Find matching closing `**` (not `***`), skipping `$...$` spans
+            // Find matching closing `**` (not `***`), skipping genuine `$...$` spans
             let mut j = body_start;
             let mut close_pos = None;
             while j + 1 < bytes.len() {
@@ -725,14 +802,9 @@ fn repair_paired_bold_boundaries(input: &str, stats: &mut CleanStats) -> String 
                     break;
                 }
                 if bytes[j] == b'$' {
-                    let prev_bs = input[..j].bytes().rev().take_while(|&b| b == b'\\').count();
-                    if prev_bs.is_multiple_of(2) {
-                        let is_dbl = input[j..].starts_with("$$");
-                        let dlen = if is_dbl { 2 } else { 1 };
-                        if let Some(rel) = input[j + dlen..].find(if is_dbl { "$$" } else { "$" }) {
-                            j = j + dlen + rel + dlen;
-                            continue;
-                        }
+                    if let Some(end) = find_math_span_end_for_bold(input, j) {
+                        j = end;
+                        continue;
                     }
                 }
                 if input[j..].starts_with("**")

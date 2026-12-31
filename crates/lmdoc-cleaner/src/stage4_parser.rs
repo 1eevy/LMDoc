@@ -1593,20 +1593,33 @@ fn parse_inlines_with_marks(
         }
 
         // Pandoc/LLM inline subscript `H~2~O` and superscript `x^2^` / `10^-6^` / `SO~4~^2-^`
-        // Strictly guarded: must follow an alphanumeric/delimiter char, no whitespace, short span (<= 16 chars).
+        // Strictly guarded against Chinese numeric ranges (`20~30℃、40~60%`, `约~100~元`, `10~20~30`):
+        // - `~sub~` requires ASCII letter / Greek / `)` / `]` / `^` predecessor (never CJK Han or digit)
+        // - `^sup^` requires ASCII alnum / Greek / `)` / `]` / `~` predecessor (never CJK Han)
+        // - inner text must be 1..=16 non-whitespace chars with no CJK/unit/currency punctuation
         if (rest.starts_with('~') && !rest.starts_with("~~")) || rest.starts_with('^') {
             let delim = rest.as_bytes()[0] as char;
             let prev_ok = i > 0
-                && input[..i]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| c.is_alphanumeric() || matches!(c, ')' | ']' | '~' | '^'));
+                && input[..i].chars().next_back().is_some_and(|c| {
+                    let is_greek = ('\u{0370}'..='\u{03FF}').contains(&c);
+                    if delim == '~' {
+                        c.is_ascii_alphabetic() || is_greek || matches!(c, ')' | ']' | '^')
+                    } else {
+                        c.is_ascii_alphanumeric() || is_greek || matches!(c, ')' | ']' | '~')
+                    }
+                });
             if prev_ok {
                 if let Some(rel_end) = rest[1..].find(delim) {
                     let inner = &rest[1..1 + rel_end];
                     let char_cnt = inner.chars().count();
                     let valid_inner = (1..=16).contains(&char_cnt)
-                        && !inner.chars().any(|c| c.is_whitespace() || matches!(c, '$' | '`' | '~' | '^' | '\n'));
+                        && !inner.chars().any(|c| {
+                            c.is_whitespace()
+                                || matches!(c, '$' | '`' | '~' | '^' | '\n' | '%' | '°' | '℃' | '℉' | '¥' | '€' | '£')
+                                || ('\u{3000}'..='\u{303F}').contains(&c)
+                                || ('\u{4E00}'..='\u{9FFF}').contains(&c)
+                                || ('\u{FF00}'..='\u{FFEF}').contains(&c)
+                        });
                     if valid_inner {
                         flush_plain(&mut plain_buf, &mut nodes);
                         let mark = if delim == '^' {

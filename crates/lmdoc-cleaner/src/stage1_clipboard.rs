@@ -403,50 +403,53 @@ fn html_to_clean_markdown(html: &str, stats: &mut CleanStats) -> String {
     s = tag_strong
         .replace_all(&s, |caps: &regex::Captures| wrap_inline_delim(&caps[1], "**")).into_owned();
 
-    // Native apps / Apple NSAttributedString / Google Docs / Gemini WebView inline-style marks
-    static STYLE_BOLD_SPAN_RE: OnceLock<Regex> = OnceLock::new();
-    let style_bold = STYLE_BOLD_SPAN_RE.get_or_init(|| {
-        Regex::new(r#"(?is)<span\b[^>]*style=["'][^"']*font-weight\s*:\s*(?:bold|[6-9]00)[^"']*["'][^>]*>([^<]+)</span>"#)
-            .unwrap()
-    });
-    s = style_bold
-        .replace_all(&s, |caps: &regex::Captures| wrap_inline_delim(&caps[1], "**")).into_owned();
-
     let tag_em =
         TAG_EM_RE.get_or_init(|| Regex::new(r"(?is)<(?:em|i)\b[^>]*>(.*?)</(?:em|i)>").unwrap());
     s = tag_em
         .replace_all(&s, |caps: &regex::Captures| wrap_inline_delim(&caps[1], "*")).into_owned();
 
-    static STYLE_ITALIC_SPAN_RE: OnceLock<Regex> = OnceLock::new();
-    let style_italic = STYLE_ITALIC_SPAN_RE.get_or_init(|| {
-        Regex::new(r#"(?is)<span\b[^>]*style=["'][^"']*font-style\s*:\s*italic[^"']*["'][^>]*>([^<]+)</span>"#)
-            .unwrap()
+    // Native apps / Apple NSAttributedString / Google Docs / Feishu / Word inline-style marks:
+    // handle multi-property spans (e.g. bold + italic + underline) in a single pass so no style is dropped.
+    static STYLE_SPAN_RE: OnceLock<Regex> = OnceLock::new();
+    static FONT_WEIGHT_RE: OnceLock<Regex> = OnceLock::new();
+    let style_span = STYLE_SPAN_RE.get_or_init(|| {
+        Regex::new(r#"(?is)<span\b[^>]*style=["']([^"']+)["'][^>]*>([^<]+)</span>"#).unwrap()
     });
-    s = style_italic
-        .replace_all(&s, |caps: &regex::Captures| wrap_inline_delim(&caps[1], "*")).into_owned();
-
-    static STYLE_STRIKE_SPAN_RE: OnceLock<Regex> = OnceLock::new();
-    let style_strike = STYLE_STRIKE_SPAN_RE.get_or_init(|| {
-        Regex::new(r#"(?is)<span\b[^>]*style=["'][^"']*text-decoration[^;"']*line-through[^"']*["'][^>]*>([^<]+)</span>"#)
-            .unwrap()
-    });
-    s = style_strike
-        .replace_all(&s, |caps: &regex::Captures| wrap_inline_delim(&caps[1], "~~")).into_owned();
-
-    static STYLE_UNDERLINE_SPAN_RE: OnceLock<Regex> = OnceLock::new();
-    let style_underline = STYLE_UNDERLINE_SPAN_RE.get_or_init(|| {
-        Regex::new(r#"(?is)<span\b[^>]*style=["'][^"']*text-decoration[^;"']*underline[^"']*["'][^>]*>([^<]+)</span>"#)
-            .unwrap()
-    });
-    s = style_underline
+    let font_weight_re = FONT_WEIGHT_RE
+        .get_or_init(|| Regex::new(r"(?i)font-weight\s*:\s*(?:bold|[6-9]00)").unwrap());
+    s = style_span
         .replace_all(&s, |caps: &regex::Captures| {
-            let raw = &caps[1];
+            let style = &caps[1];
+            let raw = &caps[2];
+            let style_lower = style.to_ascii_lowercase();
+            let is_bold = font_weight_re.is_match(style);
+            let is_italic = style_lower.contains("font-style") && style_lower.contains("italic");
+            let has_td = style_lower.contains("text-decoration");
+            let is_strike = has_td && style_lower.contains("line-through");
+            let is_underline = has_td && style_lower.contains("underline");
+            if !is_bold && !is_italic && !is_strike && !is_underline {
+                return caps[0].to_string();
+            }
             let trimmed = raw.trim();
             if trimmed.is_empty() {
-                raw.to_string()
-            } else {
-                format!("<u>{trimmed}</u>")
+                return raw.to_string();
             }
+            let lead = &raw[..raw.len() - raw.trim_start().len()];
+            let trail = &raw[raw.trim_end().len()..];
+            let mut inner = trimmed.to_string();
+            if is_underline {
+                inner = format!("<u>{inner}</u>");
+            }
+            if is_strike {
+                inner = format!("~~{inner}~~");
+            }
+            match (is_bold, is_italic) {
+                (true, true) => inner = format!("***{inner}***"),
+                (true, false) => inner = format!("**{inner}**"),
+                (false, true) => inner = format!("*{inner}*"),
+                (false, false) => {}
+            }
+            format!("{lead}{inner}{trail}")
         })
         .into_owned();
 
@@ -547,6 +550,29 @@ fn html_to_clean_markdown(html: &str, stats: &mut CleanStats) -> String {
     static TAG_HR_RE: OnceLock<Regex> = OnceLock::new();
     let tag_hr = TAG_HR_RE.get_or_init(|| Regex::new(r"(?i)<hr\b[^>]*/?>").unwrap());
     s = tag_hr.replace_all(&s, "\n---\n").into_owned();
+
+    // Definition lists <dl><dt>Term</dt><dd>Definition</dd></dl> -> Markdown `Term\n: Definition`
+    if s.contains("<dt") || s.contains("<DT") || s.contains("<dd") || s.contains("<DD") {
+        static TAG_DT_RE: OnceLock<Regex> = OnceLock::new();
+        static TAG_DD_RE: OnceLock<Regex> = OnceLock::new();
+        static TAG_DL_RE: OnceLock<Regex> = OnceLock::new();
+        let dt_re = TAG_DT_RE.get_or_init(|| Regex::new(r"(?is)<dt\b[^>]*>(.*?)</dt>").unwrap());
+        let dd_re = TAG_DD_RE.get_or_init(|| Regex::new(r"(?is)<dd\b[^>]*>(.*?)</dd>").unwrap());
+        let dl_re = TAG_DL_RE.get_or_init(|| Regex::new(r"(?i)</?dl\b[^>]*>").unwrap());
+        s = dt_re
+            .replace_all(&s, |c: &regex::Captures| {
+                let t = c[1].split_whitespace().collect::<Vec<_>>().join(" ");
+                if t.is_empty() { String::new() } else { format!("\n\n{t}\n") }
+            })
+            .into_owned();
+        s = dd_re
+            .replace_all(&s, |c: &regex::Captures| {
+                let d = c[1].split_whitespace().collect::<Vec<_>>().join(" ");
+                if d.is_empty() { String::new() } else { format!(": {d}\n") }
+            })
+            .into_owned();
+        s = dl_re.replace_all(&s, "\n").into_owned();
+    }
 
     // Convert nested & flat <ol>/<ul>/<li> lists with 2-space indentation per nesting level
     s = convert_html_lists_to_markdown(&s);

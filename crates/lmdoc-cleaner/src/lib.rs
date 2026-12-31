@@ -468,4 +468,118 @@ E_{\\text{总}} = \\frac{1}{2} m v^2\n\n\
             .iter()
             .any(|b| matches!(b, BlockNode::Callout { .. })));
     }
+
+    #[test]
+    fn adversarial_pass2_guards_ranges_currency_bold_fullwidth_tables_and_multistyle_html() {
+        // 1. Stage 1: multi-property inline style span (bold + italic + underline) & <dl>/<dt>/<dd>
+        let html = r#"<p>测试<span style="font-weight: 700; font-style: italic; text-decoration: underline;">复合样式</span></p><dl><dt>LMDoc</dt><dd>本地文档编译器</dd></dl>"#;
+        let html_res = clean_clipboard(
+            &ClipboardInput::from_clipboard("测试复合样式", Some(html.to_string())),
+            &CleanOptions::default(),
+        );
+        assert!(html_res.stats.used_html_track);
+        let has_all_three_marks = html_res.document.content.iter().any(|b| match b {
+            BlockNode::Paragraph { content, .. } => content.iter().any(|n| matches!(
+                n,
+                InlineNode::Text { text, marks }
+                    if text == "复合样式"
+                        && marks.contains(&Mark::Bold)
+                        && marks.contains(&Mark::Italic)
+                        && marks.contains(&Mark::Underline)
+            )),
+            _ => false,
+        });
+        assert!(has_all_three_marks, "multi-property span lost marks: {:?}", html_res.document.content);
+        let has_def_list = html_res.document.content.iter().any(|b| match b {
+            BlockNode::Paragraph { content, .. } => {
+                let txt = lmdoc_ast::inlines_to_plain_text(content);
+                txt.contains("LMDoc") && txt.contains("本地文档编译器")
+            }
+            _ => false,
+        });
+        assert!(has_def_list, "dl/dt/dd not preserved: {:?}", html_res.document.content);
+
+        // 2. Stages 2–4: bidi isolates, leading ideographic space before heading vs prose indent,
+        //    <reasoning>, bare citeturn0search0, currency-straddling bold, fullwidth pipe table,
+        //    and Chinese tilde numeric ranges vs genuine Pandoc H~2~O / (CH~3~)~2~ / 10^-6^
+        let md = "\
+<reasoning>hidden chain of thought</reasoning>\n\
+\u{3000}## 1.2 实验结果\n\n\
+\u{3000}\u{3000}温度范围 20~30℃、40~60%，预算10~20万元（含3~5%税费），约~100~元。\n\n\
+花费 $100 购买 ** 重点商品 ** 共计 $200，参考结论\u{2066}citeturn0search0turn0search1\u{2069}与【turn0news2】。\n\n\
+分子式 (CH~3~)~2~ 与 10^-6^ 正常解析。\n\n\
+｜ 指标 ｜ 数值 ｜\n\
+｜ --- ｜ --- ｜\n\
+｜ 延迟 ｜ 12ms ｜\n";
+
+        let res = clean_markdown(md, &CleanOptions::default());
+        assert!(res.document.validate().is_ok());
+        assert!(!res.normalized_markdown.contains("hidden chain"));
+        assert!(!res.normalized_markdown.contains("citeturn0search0"));
+        assert!(!res.normalized_markdown.contains("turn0news2"));
+        assert!(!res.normalized_markdown.contains('\u{2066}'));
+
+        // Leading `\u{3000}` stripped before `## 1.2 实验结果` -> Heading(2, "实验结果")
+        assert!(matches!(
+            &res.document.content[0],
+            BlockNode::Heading { level: 2, content, .. }
+                if lmdoc_ast::inlines_to_plain_text(content) == "实验结果"
+        ));
+
+        // Prose `\u{3000}\u{3000}` preserved AND zero false subscripts on Chinese numeric ranges
+        let BlockNode::Paragraph { content: range_inlines, .. } = &res.document.content[1] else {
+            panic!("expected paragraph at index 1, got {:?}", res.document.content[1]);
+        };
+        assert!(
+            !range_inlines
+                .iter()
+                .any(|n| matches!(n, InlineNode::Text { marks, .. } if marks.contains(&Mark::Subscript))),
+            "Chinese numeric range falsely parsed as Subscript: {range_inlines:?}"
+        );
+        let range_plain = lmdoc_ast::inlines_to_plain_text(range_inlines);
+        assert!(
+            res.normalized_markdown.contains("\u{3000}\u{3000}温度范围"),
+            "prose indent lost in normalized_markdown: {}",
+            res.normalized_markdown
+        );
+        assert!(range_plain.contains("20~30℃、40~60%"));
+        assert!(range_plain.contains("约~100~元"));
+
+        // Currency-straddling `** 重点商品 **` repaired into Bold
+        assert!(
+            res.normalized_markdown.contains("**重点商品**"),
+            "currency straddling broke bold repair: {}",
+            res.normalized_markdown
+        );
+
+        // Genuine Pandoc `(CH~3~)~2~` and `10^-6^` still parsed cleanly
+        let all_inlines: Vec<&InlineNode> = res
+            .document
+            .content
+            .iter()
+            .filter_map(|b| match b {
+                BlockNode::Paragraph { content, .. } => Some(content),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert!(all_inlines.iter().any(|n| matches!(
+            n,
+            InlineNode::Text { text, marks } if text == "3" && marks.contains(&Mark::Subscript)
+        )));
+        assert!(all_inlines.iter().any(|n| matches!(
+            n,
+            InlineNode::Text { text, marks } if text == "2" && marks.contains(&Mark::Subscript)
+        )));
+        assert!(all_inlines.iter().any(|n| matches!(
+            n,
+            InlineNode::Text { text, marks } if text == "-6" && marks.contains(&Mark::Superscript)
+        )));
+
+        // Fullwidth pipe table parsed as BlockNode::Table
+        assert!(res.document.content.iter().any(|b| matches!(
+            b,
+            BlockNode::Table { rows, .. } if rows.len() == 2 && rows[0].cells.len() == 2
+        )));
+    }
 }
