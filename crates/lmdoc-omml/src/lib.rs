@@ -12,7 +12,10 @@ pub mod sanitize;
 
 use thiserror::Error;
 
-pub use sanitize::{repair_glued_latex_macros, sanitize_latex};
+pub use sanitize::{
+    repair_glued_latex_macros, sanitize_latex, unicode_subscript_to_text,
+    unicode_superscript_to_text,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum OmmlError {

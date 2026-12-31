@@ -178,38 +178,21 @@ fn split_text_with_inline_math(prefix_cmd: &str, body: &str) -> String {
 }
 
 /// Normalizes unambiguous OCR fullwidth math operators/punctuation (`＝`, `＋`, `－`, `＜`, `＞`,
-/// `（`, `）`, `，`, `：`), Unicode minus (`−`), and Unicode superscript digits (`²`, `³`, `⁻¹`)
+/// `（`, `）`, `，`, `：`), Unicode minus (`−`), and all Unicode superscript/subscript characters
+/// (`²`, `³`, `⁻¹`, `⁺`, `ᵀ`, `ⁿ`, `₂`, `₁₄`, `ₛ`, `ᵢ`, `ᵦ`, etc.)
 /// ONLY outside `\text{...}` / `\textrm{...}` / `\mbox{...}` / `\hbox{...}` groups.
 fn normalize_ocr_unicode_outside_text(input: &str) -> String {
     let needs_work = input.chars().any(|c| {
         matches!(
             c,
-            '＝' | '＋'
-                | '－'
-                | '＜'
-                | '＞'
-                | '（'
-                | '）'
-                | '，'
-                | '：'
-                | '−'
-                | '⁰'
-                | '¹'
-                | '²'
-                | '³'
-                | '⁴'
-                | '⁵'
-                | '⁶'
-                | '⁷'
-                | '⁸'
-                | '⁹'
-                | '⁻'
-        )
+            '＝' | '＋' | '－' | '＜' | '＞' | '（' | '）' | '，' | '：' | '−'
+        ) || unicode_superscript_to_latex(c).is_some()
+            || unicode_subscript_to_latex(c).is_some()
     });
     if !needs_work {
         return input.to_string();
     }
-    let mut out = String::with_capacity(input.len() + 8);
+    let mut out = String::with_capacity(input.len() + 16);
     let chars: Vec<char> = input.chars().collect();
     let mut i = 0;
 
@@ -223,20 +206,64 @@ fn normalize_ocr_unicode_outside_text(input: &str) -> String {
                 continue;
             }
         }
-        if let Some(first_sup) = unicode_superscript_char(chars[i]) {
-            let mut sup = String::new();
-            sup.push(first_sup);
+        if let Some(first_sup) = unicode_superscript_to_latex(chars[i]) {
+            let mut sup = String::from(first_sup);
+            let mut prev_is_cmd = first_sup.starts_with('\\');
             let mut j = i + 1;
             while j < chars.len() {
-                if let Some(next_sup) = unicode_superscript_char(chars[j]) {
-                    sup.push(next_sup);
+                if let Some(next_sup) = unicode_superscript_to_latex(chars[j]) {
+                    if prev_is_cmd
+                        && next_sup
+                            .as_bytes()
+                            .first()
+                            .map(|b| b.is_ascii_alphabetic())
+                            .unwrap_or(false)
+                    {
+                        sup.push(' ');
+                    }
+                    sup.push_str(next_sup);
+                    prev_is_cmd = next_sup.starts_with('\\');
                     j += 1;
                 } else {
                     break;
                 }
             }
-            out.push_str("^{");
+            if !out.ends_with('^') {
+                out.push('^');
+            }
+            out.push('{');
             out.push_str(&sup);
+            out.push('}');
+            i = j;
+            continue;
+        }
+        if let Some(first_sub) = unicode_subscript_to_latex(chars[i]) {
+            let mut sub = String::from(first_sub);
+            let mut prev_is_cmd = first_sub.starts_with('\\');
+            let mut j = i + 1;
+            while j < chars.len() {
+                if let Some(next_sub) = unicode_subscript_to_latex(chars[j]) {
+                    if prev_is_cmd
+                        && next_sub
+                            .as_bytes()
+                            .first()
+                            .map(|b| b.is_ascii_alphabetic())
+                            .unwrap_or(false)
+                    {
+                        sub.push(' ');
+                    }
+                    sub.push_str(next_sub);
+                    prev_is_cmd = next_sub.starts_with('\\');
+                    j += 1;
+                } else {
+                    break;
+                }
+            }
+            if !out.ends_with('_') {
+                out.push('_');
+            }
+            out.push('{');
+            out.push_str(&sub);
             out.push('}');
             i = j;
             continue;
@@ -260,20 +287,160 @@ fn normalize_ocr_unicode_outside_text(input: &str) -> String {
     out
 }
 
-fn unicode_superscript_char(c: char) -> Option<char> {
+/// Maps a Unicode superscript character to its plain-text equivalent (for `Mark::Superscript` in prose).
+/// Intentionally excludes degree sign (`°`), ordinal indicators (`ª`/`º`), primes (`′`/`″`), and `™`/`®`/`©`.
+pub fn unicode_superscript_to_text(c: char) -> Option<&'static str> {
     match c {
-        '⁰' => Some('0'),
-        '¹' => Some('1'),
-        '²' => Some('2'),
-        '³' => Some('3'),
-        '⁴' => Some('4'),
-        '⁵' => Some('5'),
-        '⁶' => Some('6'),
-        '⁷' => Some('7'),
-        '⁸' => Some('8'),
-        '⁹' => Some('9'),
-        '⁻' => Some('-'),
+        // Digits
+        '⁰' => Some("0"),
+        '¹' => Some("1"),
+        '²' => Some("2"),
+        '³' => Some("3"),
+        '⁴' => Some("4"),
+        '⁵' => Some("5"),
+        '⁶' => Some("6"),
+        '⁷' => Some("7"),
+        '⁸' => Some("8"),
+        '⁹' => Some("9"),
+        // Operators & delimiters
+        '⁺' => Some("+"),
+        '⁻' => Some("-"),
+        '⁼' => Some("="),
+        '⁽' => Some("("),
+        '⁾' => Some(")"),
+        // Lowercase Latin superscripts
+        'ᵃ' => Some("a"),
+        'ᵇ' => Some("b"),
+        'ᶜ' => Some("c"),
+        'ᵈ' => Some("d"),
+        'ᵉ' => Some("e"),
+        'ᶠ' => Some("f"),
+        'ᵍ' => Some("g"),
+        'ʰ' => Some("h"),
+        'ⁱ' => Some("i"),
+        'ʲ' => Some("j"),
+        'ᵏ' => Some("k"),
+        'ˡ' => Some("l"),
+        'ᵐ' => Some("m"),
+        'ⁿ' => Some("n"),
+        'ᵒ' => Some("o"),
+        'ᵖ' => Some("p"),
+        'ʳ' => Some("r"),
+        'ˢ' => Some("s"),
+        'ᵗ' => Some("t"),
+        'ᵘ' => Some("u"),
+        'ᵛ' => Some("v"),
+        'ʷ' => Some("w"),
+        'ˣ' => Some("x"),
+        'ʸ' => Some("y"),
+        'ᶻ' => Some("z"),
+        // Uppercase Latin superscripts
+        'ᴬ' => Some("A"),
+        'ᴮ' => Some("B"),
+        'ᴰ' => Some("D"),
+        'ᴱ' => Some("E"),
+        'ᴳ' => Some("G"),
+        'ᴴ' => Some("H"),
+        'ᴵ' => Some("I"),
+        'ᴶ' => Some("J"),
+        'ᴷ' => Some("K"),
+        'ᴸ' => Some("L"),
+        'ᴹ' => Some("M"),
+        'ᴺ' => Some("N"),
+        'ᴼ' => Some("O"),
+        'ᴾ' => Some("P"),
+        'ᴿ' => Some("R"),
+        'ᵀ' => Some("T"),
+        'ᵁ' => Some("U"),
+        'ⱽ' => Some("V"),
+        'ᵂ' => Some("W"),
+        // Greek superscripts
+        'ᵅ' => Some("α"),
+        'ᵝ' => Some("β"),
+        'ᵞ' => Some("γ"),
+        'ᵟ' => Some("δ"),
+        'ᵋ' => Some("ε"),
+        'ᶿ' => Some("θ"),
+        'ᶥ' => Some("ι"),
+        'ᶲ' | 'ᵠ' => Some("φ"),
+        'ᵡ' => Some("χ"),
         _ => None,
+    }
+}
+
+/// Maps a Unicode subscript character to its plain-text equivalent (for `Mark::Subscript` in prose).
+pub fn unicode_subscript_to_text(c: char) -> Option<&'static str> {
+    match c {
+        // Digits
+        '₀' => Some("0"),
+        '₁' => Some("1"),
+        '₂' => Some("2"),
+        '₃' => Some("3"),
+        '₄' => Some("4"),
+        '₅' => Some("5"),
+        '₆' => Some("6"),
+        '₇' => Some("7"),
+        '₈' => Some("8"),
+        '₉' => Some("9"),
+        // Operators & delimiters
+        '₊' => Some("+"),
+        '₋' => Some("-"),
+        '₌' => Some("="),
+        '₍' => Some("("),
+        '₎' => Some(")"),
+        // Lowercase Latin subscripts
+        'ₐ' => Some("a"),
+        'ₑ' => Some("e"),
+        'ₕ' => Some("h"),
+        'ᵢ' => Some("i"),
+        'ⱼ' => Some("j"),
+        'ₖ' => Some("k"),
+        'ₗ' => Some("l"),
+        'ₘ' => Some("m"),
+        'ₙ' => Some("n"),
+        'ₒ' => Some("o"),
+        'ₚ' => Some("p"),
+        'ᵣ' => Some("r"),
+        'ₛ' => Some("s"),
+        'ₜ' => Some("t"),
+        'ᵤ' => Some("u"),
+        'ᵥ' => Some("v"),
+        'ₓ' => Some("x"),
+        // Greek subscripts
+        'ᵦ' => Some("β"),
+        'ᵧ' => Some("γ"),
+        'ᵨ' => Some("ρ"),
+        'ᵩ' => Some("φ"),
+        'ᵪ' => Some("χ"),
+        _ => None,
+    }
+}
+
+/// Maps a Unicode superscript character to its LaTeX math equivalent (Greek uses `\alpha`, etc.).
+pub fn unicode_superscript_to_latex(c: char) -> Option<&'static str> {
+    match c {
+        'ᵅ' => Some(r"\alpha"),
+        'ᵝ' => Some(r"\beta"),
+        'ᵞ' => Some(r"\gamma"),
+        'ᵟ' => Some(r"\delta"),
+        'ᵋ' => Some(r"\varepsilon"),
+        'ᶿ' => Some(r"\theta"),
+        'ᶥ' => Some(r"\iota"),
+        'ᶲ' | 'ᵠ' => Some(r"\phi"),
+        'ᵡ' => Some(r"\chi"),
+        other => unicode_superscript_to_text(other),
+    }
+}
+
+/// Maps a Unicode subscript character to its LaTeX math equivalent (Greek uses `\beta`, etc.).
+pub fn unicode_subscript_to_latex(c: char) -> Option<&'static str> {
+    match c {
+        'ᵦ' => Some(r"\beta"),
+        'ᵧ' => Some(r"\gamma"),
+        'ᵨ' => Some(r"\rho"),
+        'ᵩ' => Some(r"\phi"),
+        'ᵪ' => Some(r"\chi"),
+        other => unicode_subscript_to_text(other),
     }
 }
 
@@ -841,5 +1008,28 @@ mod tests {
     fn preserves_valid_commands_and_escaped_braces() {
         let valid = r"\{ x \in \mathbb{R} \mid \varepsilon \le \vartheta \}";
         assert_eq!(sanitize_latex(valid), valid);
+    }
+
+    #[test]
+    fn normalizes_full_unicode_superscripts_and_subscripts_in_math() {
+        // Chemical formulas, scientific notation, charges, matrix transpose, physics symbols, Greek scripts
+        assert_eq!(sanitize_latex("H₂O"), "H_{2}O");
+        assert_eq!(sanitize_latex("Nd₂Fe₁₄B"), "Nd_{2}Fe_{14}B");
+        assert_eq!(sanitize_latex("SO₄²⁻"), "SO_{4}^{2-}");
+        assert_eq!(sanitize_latex("10⁻¹¹"), "10^{-11}");
+        assert_eq!(sanitize_latex("Aᵀ"), "A^{T}");
+        assert_eq!(sanitize_latex("Mₛ"), "M_{s}");
+        assert_eq!(sanitize_latex("kᵦT"), r"k_{\beta}T");
+        assert_eq!(sanitize_latex("f⁽ⁿ⁾(x)"), "f^{(n)}(x)");
+        assert_eq!(sanitize_latex("a₍ᵢ₊₁₎"), "a_{(i+1)}");
+        // Greek command + ASCII letter spacing guard inside superscript
+        assert_eq!(sanitize_latex("xᵅⁿ"), r"x^{\alpha n}");
+        // Deduplication when LLM mixes ASCII `^`/`_` with Unicode superscript/subscript
+        assert_eq!(sanitize_latex("x^² + H_₂O"), "x^{2} + H_{2}O");
+        // Content inside \text{...} remains untouched
+        assert_eq!(
+            sanitize_latex(r"Mₛ + \text{H₂O, 10⁻⁶}"),
+            r"M_{s} + \text{H₂O, 10⁻⁶}"
+        );
     }
 }

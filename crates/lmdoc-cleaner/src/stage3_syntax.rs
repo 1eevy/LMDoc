@@ -434,6 +434,35 @@ fn looks_like_bare_standalone_latex_line(trimmed: &str) -> bool {
     prose_words <= 2
 }
 
+/// Returns true if `byte_pos` lies strictly inside an unescaped `$...$` or `$$...$$` math span in `s`.
+fn is_inside_dollar_math(s: &str, byte_pos: usize) -> bool {
+    let bytes = s.as_bytes();
+    let limit = byte_pos.min(bytes.len());
+    let mut i = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    while i < limit {
+        if bytes[i] == b'\\' {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'$' {
+            if !in_single && i + 1 < bytes.len() && bytes[i + 1] == b'$' {
+                in_double = !in_double;
+                i += 2;
+                continue;
+            }
+            if !in_double {
+                in_single = !in_single;
+                i += 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    in_single || in_double
+}
+
 fn normalize_plain_segment(seg: &str, stats: &mut CleanStats) -> String {
     // Fast path: skip all 8 regexes and intermediate String allocations on clean prose lines
     let has_bs = seg.contains('\\');
@@ -535,7 +564,8 @@ fn normalize_plain_segment(seg: &str, stats: &mut CleanStats) -> String {
         }
 
         // 5. Stripped-backslash inline `( \LaTeX )` emitted by Gemini App / ChatGPT App
-        //    Strictly guarded: MUST contain a strong LaTeX command, no CJK, no `$`, and not preceded by `]` (links).
+        //    Strictly guarded: MUST contain a strong LaTeX command, no CJK, no `$`,
+        //    not preceded by `]` (links), and NEVER inside an existing `$...$` / `$$...$$` math span.
         if s.contains('(') && s.contains('\\') {
             let bare_paren_re = BARE_PAREN_LATEX_RE
                 .get_or_init(|| Regex::new(r"\(([^()$\n]{2,140})\)").unwrap());
@@ -544,6 +574,9 @@ fn normalize_plain_segment(seg: &str, stats: &mut CleanStats) -> String {
             let mut last = 0usize;
             for caps in bare_paren_re.captures_iter(&snapshot) {
                 let full = caps.get(0).unwrap();
+                if is_inside_dollar_math(&snapshot, full.start()) {
+                    continue;
+                }
                 let prev_byte = if full.start() > 0 {
                     Some(snapshot.as_bytes()[full.start() - 1])
                 } else {
@@ -1037,5 +1070,14 @@ mod tests {
         assert!(out.contains("[论文](https://example.com/a)"), "link must stay intact: {out}");
         assert!(out.contains(r"C:\Users\test\file.txt"), "windows path must stay intact: {out}");
         assert!(out.contains("（例如 \\alpha 符号）"), "cjk prose must stay intact: {out}");
+    }
+
+    #[test]
+    fn never_splits_parenthesized_latex_inside_existing_dollar_math() {
+        let input = r"沉淀 $\alpha_2(\mathrm{Ti}_3\mathrm{Al})$ 脆性相，热导率 $16\text{–}22\,\mathrm{W/(m\cdot K)}$，以及 **$\mathrm{Ti}_3\mathrm{Al}(\alpha_2,\,\mathrm{DO}_{19})$**。";
+        let mut stats = CleanStats::default();
+        let out = repair_syntax(input, &mut stats);
+        assert_eq!(out, input, "parentheses inside $...$ must never be rewritten");
+        assert_eq!(stats.normalized_math_delimiters, 0);
     }
 }

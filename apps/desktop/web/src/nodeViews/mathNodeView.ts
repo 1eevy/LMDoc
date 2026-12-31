@@ -357,17 +357,32 @@ const GLUED_WRAPPER_RE =
 const OVER_ESCAPED_NORM_RE = /(\\(?:left|right|[Bb]igg?[lr]?))\\{2,}(\|)/g;
 
 const UNICODE_SUP_MAP: Record<string, string> = {
-  "⁰": "0",
-  "¹": "1",
-  "²": "2",
-  "³": "3",
-  "⁴": "4",
-  "⁵": "5",
-  "⁶": "6",
-  "⁷": "7",
-  "⁸": "8",
-  "⁹": "9",
-  "⁻": "-",
+  "⁰": "0", "¹": "1", "²": "2", "³": "3", "⁴": "4",
+  "⁵": "5", "⁶": "6", "⁷": "7", "⁸": "8", "⁹": "9",
+  "⁺": "+", "⁻": "-", "⁼": "=", "⁽": "(", "⁾": ")",
+  "ᵃ": "a", "ᵇ": "b", "ᶜ": "c", "ᵈ": "d", "ᵉ": "e",
+  "ᶠ": "f", "ᵍ": "g", "ʰ": "h", "ⁱ": "i", "ʲ": "j",
+  "ᵏ": "k", "ˡ": "l", "ᵐ": "m", "ⁿ": "n", "ᵒ": "o",
+  "ᵖ": "p", "ʳ": "r", "ˢ": "s", "ᵗ": "t", "ᵘ": "u",
+  "ᵛ": "v", "ʷ": "w", "ˣ": "x", "ʸ": "y", "ᶻ": "z",
+  "ᴬ": "A", "ᴮ": "B", "ᴰ": "D", "ᴱ": "E", "ᴳ": "G",
+  "ᴴ": "H", "ᴵ": "I", "ᴶ": "J", "ᴷ": "K", "ᴸ": "L",
+  "ᴹ": "M", "ᴺ": "N", "ᴼ": "O", "ᴾ": "P", "ᴿ": "R",
+  "ᵀ": "T", "ᵁ": "U", "ⱽ": "V", "ᵂ": "W",
+  "ᵅ": "\\alpha", "ᵝ": "\\beta", "ᵞ": "\\gamma", "ᵟ": "\\delta",
+  "ᵋ": "\\varepsilon", "ᶿ": "\\theta", "ᶥ": "\\iota",
+  "ᶲ": "\\phi", "ᵠ": "\\phi", "ᵡ": "\\chi",
+};
+
+const UNICODE_SUB_MAP: Record<string, string> = {
+  "₀": "0", "₁": "1", "₂": "2", "₃": "3", "₄": "4",
+  "₅": "5", "₆": "6", "₇": "7", "₈": "8", "₉": "9",
+  "₊": "+", "₋": "-", "₌": "=", "₍": "(", "₎": ")",
+  "ₐ": "a", "ₑ": "e", "ₕ": "h", "ᵢ": "i", "ⱼ": "j",
+  "ₖ": "k", "ₗ": "l", "ₘ": "m", "ₙ": "n", "ₒ": "o",
+  "ₚ": "p", "ᵣ": "r", "ₛ": "s", "ₜ": "t", "ᵤ": "u",
+  "ᵥ": "v", "ₓ": "x",
+  "ᵦ": "\\beta", "ᵧ": "\\gamma", "ᵨ": "\\rho", "ᵩ": "\\phi", "ᵪ": "\\chi",
 };
 
 function findTextGroupEnd(latex: string, start: number): number | null {
@@ -458,11 +473,28 @@ function normalizeUnicodeOutsideText(latex: string): string {
     const ch = latex[i];
     if (UNICODE_SUP_MAP[ch]) {
       let sup = "";
+      let prevCmd = false;
       while (i < latex.length && UNICODE_SUP_MAP[latex[i]]) {
-        sup += UNICODE_SUP_MAP[latex[i]];
+        const tok = UNICODE_SUP_MAP[latex[i]];
+        if (prevCmd && /^[A-Za-z]/.test(tok)) sup += " ";
+        sup += tok;
+        prevCmd = tok.startsWith("\\");
         i += 1;
       }
-      out += `^{${sup}}`;
+      out += out.endsWith("^") ? `{${sup}}` : `^{${sup}}`;
+      continue;
+    }
+    if (UNICODE_SUB_MAP[ch]) {
+      let sub = "";
+      let prevCmd = false;
+      while (i < latex.length && UNICODE_SUB_MAP[latex[i]]) {
+        const tok = UNICODE_SUB_MAP[latex[i]];
+        if (prevCmd && /^[A-Za-z]/.test(tok)) sub += " ";
+        sub += tok;
+        prevCmd = tok.startsWith("\\");
+        i += 1;
+      }
+      out += out.endsWith("_") ? `{${sub}}` : `_{${sub}}`;
       continue;
     }
     switch (ch) {

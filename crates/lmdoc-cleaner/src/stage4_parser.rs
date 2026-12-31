@@ -1601,6 +1601,54 @@ fn parse_inlines_with_marks(
         }
 
         let ch = rest.chars().next().unwrap();
+
+        // Normalize LLM Unicode superscript/subscript glyphs (e.g. H₂O, Nd₂Fe₁₄B, SO₄²⁻, m/s²,
+        // 10⁻⁶, Mₛ, Aᵀ, kᵦ) into native Mark::Superscript / Mark::Subscript runs so WYSIWYG, PDF,
+        // and Word DOCX render them cleanly in the theme font instead of misaligned fallback glyphs.
+        // Fast guard skips 100% of ASCII and CJK characters in O(1).
+        if !ch.is_ascii() && !(0x3000..=0x9FFF).contains(&(ch as u32)) {
+            if let Some(first_sup) = lmdoc_omml::unicode_superscript_to_text(ch) {
+                flush_plain(&mut plain_buf, &mut nodes);
+                let mut sup_text = String::from(first_sup);
+                let mut adv = ch.len_utf8();
+                while let Some(next_ch) = input[i + adv..].chars().next() {
+                    if let Some(mapped) = lmdoc_omml::unicode_superscript_to_text(next_ch) {
+                        sup_text.push_str(mapped);
+                        adv += next_ch.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                let mut next_marks = inherited.to_vec();
+                if !next_marks.contains(&Mark::Superscript) {
+                    next_marks.push(Mark::Superscript);
+                }
+                nodes.push(InlineNode::marked(sup_text, next_marks));
+                i += adv;
+                continue;
+            }
+            if let Some(first_sub) = lmdoc_omml::unicode_subscript_to_text(ch) {
+                flush_plain(&mut plain_buf, &mut nodes);
+                let mut sub_text = String::from(first_sub);
+                let mut adv = ch.len_utf8();
+                while let Some(next_ch) = input[i + adv..].chars().next() {
+                    if let Some(mapped) = lmdoc_omml::unicode_subscript_to_text(next_ch) {
+                        sub_text.push_str(mapped);
+                        adv += next_ch.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                let mut next_marks = inherited.to_vec();
+                if !next_marks.contains(&Mark::Subscript) {
+                    next_marks.push(Mark::Subscript);
+                }
+                nodes.push(InlineNode::marked(sub_text, next_marks));
+                i += adv;
+                continue;
+            }
+        }
+
         plain_buf.push(ch);
         i += ch.len_utf8();
     }
@@ -2323,6 +2371,65 @@ mod tests {
         assert!(nodes.iter().any(|n| matches!(
             n,
             InlineNode::MathInline { latex } if latex == r"x + \frac{1}{2}"
+        )));
+    }
+
+    #[test]
+    fn normalizes_llm_unicode_superscripts_and_subscripts_in_prose_and_preserves_exclusions() {
+        let md = "Nd₂Fe₁₄B 与 SO₄²⁻，速度 9.8 m/s²，系数 10⁻⁶，磁化强度 Mₛ，矩阵 Aᵀ，常数 kᵦ，**H₂O**，`x² + H₂O`，温度 45°C / 90°，商标 LMDoc™。";
+        let nodes = parse_inlines(md, &HashMap::new());
+
+        // Subscripts converted to native Mark::Subscript
+        assert!(nodes.iter().any(|n| matches!(
+            n,
+            InlineNode::Text { text, marks } if text == "14" && marks.contains(&Mark::Subscript)
+        )));
+        assert!(nodes.iter().any(|n| matches!(
+            n,
+            InlineNode::Text { text, marks } if text == "4" && marks.contains(&Mark::Subscript)
+        )));
+        assert!(nodes.iter().any(|n| matches!(
+            n,
+            InlineNode::Text { text, marks } if text == "s" && marks.contains(&Mark::Subscript)
+        )));
+        assert!(nodes.iter().any(|n| matches!(
+            n,
+            InlineNode::Text { text, marks } if text == "β" && marks.contains(&Mark::Subscript)
+        )));
+
+        // Superscripts converted to native Mark::Superscript
+        assert!(nodes.iter().any(|n| matches!(
+            n,
+            InlineNode::Text { text, marks } if text == "2-" && marks.contains(&Mark::Superscript)
+        )));
+        assert!(nodes.iter().any(|n| matches!(
+            n,
+            InlineNode::Text { text, marks } if text == "-6" && marks.contains(&Mark::Superscript)
+        )));
+        assert!(nodes.iter().any(|n| matches!(
+            n,
+            InlineNode::Text { text, marks } if text == "T" && marks.contains(&Mark::Superscript)
+        )));
+
+        // Bold inheritance on **H₂O**
+        assert!(nodes.iter().any(|n| matches!(
+            n,
+            InlineNode::Text { text, marks }
+                if text == "2" && marks.contains(&Mark::Bold) && marks.contains(&Mark::Subscript)
+        )));
+
+        // Inline code must NOT be mutated
+        assert!(nodes.iter().any(|n| matches!(
+            n,
+            InlineNode::Text { text, marks }
+                if text == "x² + H₂O" && marks.contains(&Mark::Code) && !marks.contains(&Mark::Superscript) && !marks.contains(&Mark::Subscript)
+        )));
+
+        // Degree sign and trademark stay literal plain text
+        assert!(nodes.iter().any(|n| matches!(
+            n,
+            InlineNode::Text { text, marks }
+                if text.contains("45°C / 90°") && text.contains("LMDoc™") && marks.is_empty()
         )));
     }
 }
