@@ -359,4 +359,113 @@ x = 1\n\
             _ => false,
         }));
     }
+
+    #[test]
+    fn adversarial_first_principles_audit_covers_all_five_stages() {
+        // 1. Stage 1 HTML track: whitespace-padded tags, inline underline/strike, ztext-math img
+        let html = r#"<p>这是<strong> 重要 </strong>结论与<strong> </strong>空标签，<span style="text-decoration: underline;">下划线</span>和<span style="text-decoration: line-through;">删除</span>，以及<img class="ztext-math" data-eeimg="1" alt="a + b = c" src="/equation?tex=a%2Bb%3Dc"/>。</p>"#;
+        let html_res = clean_clipboard(
+            &ClipboardInput::from_clipboard("这是重要结论", Some(html.to_string())),
+            &CleanOptions::default(),
+        );
+        assert!(html_res.stats.used_html_track);
+        assert!(!html_res.normalized_markdown.contains("****"));
+        assert!(html_res.normalized_markdown.contains("**重要**"));
+        assert!(html_res.normalized_markdown.contains("<u>下划线</u>"));
+        assert!(html_res.normalized_markdown.contains("~~删除~~"));
+        assert!(html_res.normalized_markdown.contains("$a + b = c$"));
+
+        // 2. Stages 2–5: paired bold integrity, nested-paren bare LaTeX, \text{中文} in bare LaTeX,
+        //    missing heading space before numbered title, split bold heading number, Pandoc ~sub~/^sup^,
+        //    HTML entities, space-padded short math vs English prose, Obsidian callout, AI disclaimer footer
+        let md = "\
+##1.1 核心发现\n\n\
+### **第一章：** 研究背景\n\n\
+对比 **A** and **B** 的反应式 H~2~O 与 10^-6^，且满足 $ x > 0 $ 以及 3 &times; 10&deg;C，但 $ price + tax $ 不是公式。\n\n\
+嵌套括号公式 ( f(x) = \\frac{\\sin(x)}{x} ) 与带中文下标：\n\n\
+E_{\\text{总}} = \\frac{1}{2} m v^2\n\n\
+> [!ABSTRACT] 摘要\n\
+> 核心结论。\n\n\
+内容由 AI 生成，请仔细甄别。\n";
+
+        let res = clean_markdown(md, &CleanOptions::default());
+        assert!(res.document.validate().is_ok());
+
+        // `**A** and **B**` must NOT eat spaces or cross-match
+        assert!(
+            res.normalized_markdown.contains("**A** and **B**"),
+            "paired bold corrupted: {}",
+            res.normalized_markdown
+        );
+        // Nested-paren bare LaTeX recovered
+        assert!(
+            res.normalized_markdown.contains(r"$f(x) = \frac{\sin(x)}{x}$"),
+            "nested paren latex not recovered: {}",
+            res.normalized_markdown
+        );
+        // Bare LaTeX with \text{总} recovered as MathBlock
+        assert!(res.document.content.iter().any(|b| matches!(
+            b,
+            BlockNode::MathBlock { latex } if latex.contains(r"E_{\text{总}}")
+        )));
+        // `##1.1 核心发现` -> Heading(2, "核心发现") and `### **第一章：** 研究背景` -> Heading(3, "研究背景")
+        let headings: Vec<(u8, String)> = res
+            .document
+            .content
+            .iter()
+            .filter_map(|b| match b {
+                BlockNode::Heading { level, content, .. } => {
+                    Some((*level, lmdoc_ast::inlines_to_plain_text(content)))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(headings.contains(&(2, "核心发现".to_string())), "headings: {headings:?}");
+        assert!(headings.contains(&(3, "研究背景".to_string())), "headings: {headings:?}");
+
+        // Pandoc ~2~ / ^-6^, HTML entities ×/°, space-padded `$ x > 0 $`, and rejected `$ price + tax $`
+        let all_inlines: Vec<&InlineNode> = res
+            .document
+            .content
+            .iter()
+            .filter_map(|b| match b {
+                BlockNode::Paragraph { content, .. } => Some(content),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert!(all_inlines.iter().any(|n| matches!(
+            n,
+            InlineNode::Text { text, marks } if text == "2" && marks.contains(&Mark::Subscript)
+        )));
+        assert!(all_inlines.iter().any(|n| matches!(
+            n,
+            InlineNode::Text { text, marks } if text == "-6" && marks.contains(&Mark::Superscript)
+        )));
+        assert!(all_inlines
+            .iter()
+            .any(|n| matches!(n, InlineNode::MathInline { latex } if latex == "x > 0")));
+        assert!(!all_inlines
+            .iter()
+            .any(|n| matches!(n, InlineNode::MathInline { latex } if latex.contains("price"))));
+        let plain_joined: String = res
+            .document
+            .content
+            .iter()
+            .filter_map(|b| match b {
+                BlockNode::Paragraph { content, .. } => Some(lmdoc_ast::inlines_to_plain_text(content)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(plain_joined.contains("3 × 10°C"), "entities not decoded: {plain_joined}");
+        assert!(!plain_joined.contains("内容由 AI 生成"), "disclaimer not stripped: {plain_joined}");
+
+        // Obsidian [!ABSTRACT] callout parsed as Callout
+        assert!(res
+            .document
+            .content
+            .iter()
+            .any(|b| matches!(b, BlockNode::Callout { .. })));
+    }
 }

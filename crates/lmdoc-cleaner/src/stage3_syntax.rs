@@ -228,7 +228,10 @@ pub fn repair_syntax(input: &str, stats: &mut CleanStats) -> String {
             .and_then(|s| s.strip_suffix(']'))
         {
             let inner = inner.trim();
-            if !inner.contains("](") && has_strong_latex_command(inner) && !contains_cjk(inner) {
+            if !inner.contains("](")
+                && has_strong_latex_command(inner)
+                && !contains_cjk_outside_text(inner)
+            {
                 stats.normalized_math_delimiters += 1;
                 output_lines.push(format!("$${inner}$$"));
                 i += 1;
@@ -275,8 +278,9 @@ fn detect_bare_math_env_start(trimmed: &str) -> Option<&'static str> {
     BARE_MATH_ENVS.iter().copied().find(|&e| e == env)
 }
 
-/// Repairs LLM ATX headings missing a space after `##`..`######` before a CJK character
-/// (e.g. `##核心结论` -> `## 核心结论`), while never touching single-hash `#标签` or `#define`.
+/// Repairs LLM ATX headings missing a space after `##`..`######` before a CJK character or
+/// explicit section number (e.g. `##核心结论`, `##1. 实验`, `###2.1 方法`), while never
+/// touching single-hash `#标签`, `#123`, or `#define`.
 fn normalize_missing_cjk_heading_space(line: &str) -> String {
     let leading_ws = line.len() - line.trim_start_matches(' ').len();
     if leading_ws > 3 {
@@ -296,7 +300,12 @@ fn normalize_missing_cjk_heading_space(line: &str) -> String {
     }
     let is_cjk = (0x4E00..=0x9FFF).contains(&(first as u32))
         || matches!(first, '（' | '【' | '《' | '「' | '『' | '“');
-    if is_cjk {
+    let is_section_num = first.is_ascii_digit() && {
+        let digits = after.bytes().take_while(|b| b.is_ascii_digit()).count();
+        let tail = &after[digits..];
+        tail.starts_with('.') || tail.starts_with('、') || tail.starts_with(')') || tail.starts_with('）')
+    };
+    if is_cjk || is_section_num {
         format!("{}{} {}", &line[..leading_ws], &rest[..hashes], after)
     } else {
         line.to_string()
@@ -358,6 +367,21 @@ fn contains_cjk(s: &str) -> bool {
     s.chars().any(|c| (0x4E00..=0x9FFF).contains(&(c as u32)))
 }
 
+/// Returns true if `s` contains CJK characters OUTSIDE LaTeX `\text{...}` / `\mathrm{...}` / `\operatorname{...}`.
+fn contains_cjk_outside_text(s: &str) -> bool {
+    if !contains_cjk(s) {
+        return false;
+    }
+    if !s.contains(r"\text") && !s.contains(r"\mathrm") && !s.contains(r"\operatorname") {
+        return true;
+    }
+    static TEXT_GRP_RE: OnceLock<Regex> = OnceLock::new();
+    let re = TEXT_GRP_RE
+        .get_or_init(|| Regex::new(r"\\(?:text|textrm|textbf|mathrm|operatorname)\{[^}]*\}").unwrap());
+    let stripped = re.replace_all(s, "");
+    contains_cjk(&stripped)
+}
+
 /// Returns true when `s` contains a high-confidence LaTeX math command (never plain prose or Windows paths).
 fn has_strong_latex_command(s: &str) -> bool {
     if !s.contains('\\') {
@@ -393,10 +417,11 @@ fn find_bare_bracket_math_closer(following: &[&str]) -> Option<usize> {
 }
 
 /// Detects bare standalone display-LaTeX lines whose outer `$$` / `\[...\]` were stripped by
-/// native mobile/desktop LLM apps (e.g. `\frac{\partial u}{\partial t} = \alpha \nabla^2 u`).
+/// native mobile/desktop LLM apps (e.g. `\frac{\partial u}{\partial t} = \alpha \nabla^2 u`
+/// or `E_{\text{总}} = \frac{1}{2} m v^2`).
 fn looks_like_bare_standalone_latex_line(trimmed: &str) -> bool {
     if trimmed.len() < 4
-        || contains_cjk(trimmed)
+        || contains_cjk_outside_text(trimmed)
         || trimmed.contains('$')
         || trimmed.contains('`')
         || trimmed.contains("http://")
@@ -476,10 +501,7 @@ fn normalize_plain_segment(seg: &str, stats: &mut CleanStats) -> String {
     static ESCAPED_DOLLAR_MATH_RE: OnceLock<Regex> = OnceLock::new();
     static INLINE_DISPLAY_RE: OnceLock<Regex> = OnceLock::new();
     static INLINE_PAREN_RE: OnceLock<Regex> = OnceLock::new();
-    static BARE_PAREN_LATEX_RE: OnceLock<Regex> = OnceLock::new();
     static ESCAPED_BOLD_RE: OnceLock<Regex> = OnceLock::new();
-    static CJK_BOLD_RE: OnceLock<Regex> = OnceLock::new();
-    static PADDED_BOLD_RE: OnceLock<Regex> = OnceLock::new();
 
     let mut s = seg.to_string();
 
@@ -554,7 +576,7 @@ fn normalize_plain_segment(seg: &str, stats: &mut CleanStats) -> String {
                         || inner.contains('^')
                         || inner.contains('_')
                         || inner.contains('=');
-                    if !has_signal || contains_cjk(inner) {
+                    if !has_signal || contains_cjk_outside_text(inner) {
                         return caps[0].to_string();
                     }
                     stats.normalized_math_delimiters += 1;
@@ -564,46 +586,9 @@ fn normalize_plain_segment(seg: &str, stats: &mut CleanStats) -> String {
         }
 
         // 5. Stripped-backslash inline `( \LaTeX )` emitted by Gemini App / ChatGPT App
-        //    Strictly guarded: MUST contain a strong LaTeX command, no CJK, no `$`,
-        //    not preceded by `]` (links), and NEVER inside an existing `$...$` / `$$...$$` math span.
+        //    Uses balanced-paren scanning so nested parens like `( f(x) = \frac{\sin(x)}{x} )` recover cleanly.
         if s.contains('(') && s.contains('\\') {
-            let bare_paren_re = BARE_PAREN_LATEX_RE
-                .get_or_init(|| Regex::new(r"\(([^()$\n]{2,140})\)").unwrap());
-            let snapshot = s.clone();
-            let mut out = String::with_capacity(snapshot.len());
-            let mut last = 0usize;
-            for caps in bare_paren_re.captures_iter(&snapshot) {
-                let full = caps.get(0).unwrap();
-                if is_inside_dollar_math(&snapshot, full.start()) {
-                    continue;
-                }
-                let prev_byte = if full.start() > 0 {
-                    Some(snapshot.as_bytes()[full.start() - 1])
-                } else {
-                    None
-                };
-                let inner = caps[1].trim();
-                let is_link_target = prev_byte == Some(b']');
-                let is_escaped_open = prev_byte == Some(b'\\');
-                if !is_link_target
-                    && !is_escaped_open
-                    && !contains_cjk(inner)
-                    && !inner.contains("http://")
-                    && !inner.contains("https://")
-                    && has_strong_latex_command(inner)
-                {
-                    out.push_str(&snapshot[last..full.start()]);
-                    stats.normalized_math_delimiters += 1;
-                    out.push('$');
-                    out.push_str(inner);
-                    out.push('$');
-                    last = full.end();
-                }
-            }
-            if last > 0 {
-                out.push_str(&snapshot[last..]);
-                s = out;
-            }
+            s = repair_bare_paren_latex(&s, stats);
         }
 
         // Unescape over-escaped `\*\*bold\*\*` outside code spans/blocks (common in Notion/Word/LLM exports)
@@ -630,43 +615,180 @@ fn normalize_plain_segment(seg: &str, stats: &mut CleanStats) -> String {
     }
 
     if s.contains("**") {
-        // CJK bold boundary normalization: strip stray inner spaces around CJK quotes/brackets
-        let cjk_bold_re = CJK_BOLD_RE.get_or_init(|| {
-            Regex::new(r"\*\*\s*([“‘（【《「『][^*\n]+?[”’）】》」』])\s*\*\*").unwrap()
-        });
-        let count = cjk_bold_re.find_iter(&s).count();
-        if count > 0 {
-            stats.repaired_cjk_bolds += count;
-            s = cjk_bold_re.replace_all(&s, "**$1**").into_owned();
-        }
-
-        // General space-padded bold repair (`** 核心结论 **` / `**核心结论 **` / `** 核心结论**`)
-        // which CommonMark leaves as literal asterisks because of flanking whitespace rules.
-        let padded_bold_re = PADDED_BOLD_RE.get_or_init(|| {
-            Regex::new(r"\*\*([ \t]+[^*\n]+?|[^*\n]+?[ \t]+)\*\*").unwrap()
-        });
-        s = padded_bold_re
-            .replace_all(&s, |caps: &regex::Captures| {
-                let inner = &caps[1];
-                let trimmed = inner.trim();
-                if trimmed.is_empty()
-                    || trimmed.contains('$')
-                    || trimmed.contains('`')
-                    || trimmed.starts_with(['*', '/'])
-                    || trimmed.ends_with(['*', '/'])
-                    || !trimmed
-                        .chars()
-                        .any(|c| c.is_alphabetic() || (0x4E00..=0x9FFF).contains(&(c as u32)))
-                {
-                    return caps[0].to_string();
-                }
-                stats.repaired_cjk_bolds += 1;
-                format!("**{trimmed}**")
-            })
-            .into_owned();
+        s = repair_paired_bold_boundaries(&s, stats);
     }
 
     s
+}
+
+/// Balanced-parenthesis scanner for stripped-backslash `( \LaTeX )` spans emitted by Gemini/ChatGPT apps.
+/// Supports nested parentheses like `( f(x) = \frac{\sin(x)}{x} )` while strictly avoiding
+/// `$...$` math, Markdown `[label](url)` links, escaped `\(`, and CJK prose outside `\text{...}`.
+fn repair_bare_paren_latex(input: &str, stats: &mut CleanStats) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut last = 0usize;
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        if bytes[i] == b'(' && !is_inside_dollar_math(input, i) {
+            let prev_byte = if i > 0 { Some(bytes[i - 1]) } else { None };
+            if prev_byte != Some(b']') && prev_byte != Some(b'\\') {
+                let mut depth = 1usize;
+                let mut j = i + 1;
+                let mut aborted = false;
+                while j < bytes.len() && j - i <= 200 {
+                    match bytes[j] {
+                        b'$' | b'\n' => {
+                            aborted = true;
+                            break;
+                        }
+                        b'(' => depth += 1,
+                        b')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                if !aborted && depth == 0 && j > i + 2 {
+                    let inner = input[i + 1..j].trim();
+                    if !inner.is_empty()
+                        && !contains_cjk_outside_text(inner)
+                        && !inner.contains("http://")
+                        && !inner.contains("https://")
+                        && has_strong_latex_command(inner)
+                    {
+                        out.push_str(&input[last..i]);
+                        stats.normalized_math_delimiters += 1;
+                        out.push('$');
+                        out.push_str(inner);
+                        out.push('$');
+                        i = j + 1;
+                        last = i;
+                        continue;
+                    }
+                }
+            }
+        }
+        let ch = input[i..].chars().next().unwrap();
+        i += ch.len_utf8();
+    }
+
+    if last == 0 {
+        return input.to_string();
+    }
+    out.push_str(&input[last..]);
+    out
+}
+
+/// Linear-time paired `**...**` boundary normalizer.
+///
+/// Pairs opening and closing `**` strictly left-to-right (skipping `$...$` math spans) so two
+/// valid bold spans on the same line (`**A** and **B**`) can NEVER cross-match on the text
+/// between them. Hoists stray inner leading/trailing spaces outside `**...**`.
+fn repair_paired_bold_boundaries(input: &str, stats: &mut CleanStats) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        // Skip valid `$...$` / `$$...$$` math spans untouched
+        if bytes[i] == b'$' {
+            let prev_bs = input[..i].bytes().rev().take_while(|&b| b == b'\\').count();
+            if prev_bs.is_multiple_of(2) {
+                let is_dbl = input[i..].starts_with("$$");
+                let dlen = if is_dbl { 2 } else { 1 };
+                if let Some(rel) = input[i + dlen..].find(if is_dbl { "$$" } else { "$" }) {
+                    let end = i + dlen + rel + dlen;
+                    out.push_str(&input[i..end]);
+                    i = end;
+                    continue;
+                }
+            }
+        }
+
+        // Match opening `**` (not `***` and not escaped `\**`)
+        if input[i..].starts_with("**")
+            && !input[i..].starts_with("***")
+            && (i == 0 || bytes[i - 1] != b'*' && bytes[i - 1] != b'\\')
+        {
+            let body_start = i + 2;
+            // Find matching closing `**` (not `***`), skipping `$...$` spans
+            let mut j = body_start;
+            let mut close_pos = None;
+            while j + 1 < bytes.len() {
+                if bytes[j] == b'\n' {
+                    break;
+                }
+                if bytes[j] == b'$' {
+                    let prev_bs = input[..j].bytes().rev().take_while(|&b| b == b'\\').count();
+                    if prev_bs.is_multiple_of(2) {
+                        let is_dbl = input[j..].starts_with("$$");
+                        let dlen = if is_dbl { 2 } else { 1 };
+                        if let Some(rel) = input[j + dlen..].find(if is_dbl { "$$" } else { "$" }) {
+                            j = j + dlen + rel + dlen;
+                            continue;
+                        }
+                    }
+                }
+                if input[j..].starts_with("**")
+                    && !input[j..].starts_with("***")
+                    && bytes[j - 1] != b'*'
+                    && bytes[j - 1] != b'\\'
+                {
+                    close_pos = Some(j);
+                    break;
+                }
+                let ch = input[j..].chars().next().unwrap();
+                j += ch.len_utf8();
+            }
+
+            if let Some(end) = close_pos {
+                let inner = &input[body_start..end];
+                let has_inner_pad = inner.starts_with([' ', '\t']) || inner.ends_with([' ', '\t']);
+                if has_inner_pad {
+                    let trimmed = inner.trim();
+                    let safe_to_hoist = !trimmed.is_empty()
+                        && !trimmed.contains('$')
+                        && !trimmed.contains('`')
+                        && !trimmed.starts_with(['*', '/'])
+                        && !trimmed.ends_with(['*', '/'])
+                        && trimmed
+                            .chars()
+                            .any(|c| c.is_alphabetic() || (0x4E00..=0x9FFF).contains(&(c as u32)));
+                    if safe_to_hoist {
+                        let lead_len = inner.len() - inner.trim_start_matches([' ', '\t']).len();
+                        let trail_len = inner.len() - inner.trim_end_matches([' ', '\t']).len();
+                        let lead = &inner[..lead_len];
+                        let trail = &inner[inner.len() - trail_len..];
+                        out.push_str(lead);
+                        out.push_str("**");
+                        out.push_str(trimmed);
+                        out.push_str("**");
+                        out.push_str(trail);
+                        stats.repaired_cjk_bolds += 1;
+                        i = end + 2;
+                        continue;
+                    }
+                }
+                // Valid paired bold span: copy verbatim and advance past closing `**` so it never
+                // cross-pairs with a subsequent `**...**` span on the same line!
+                out.push_str(&input[i..end + 2]);
+                i = end + 2;
+                continue;
+            }
+        }
+
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
 }
 
 /// Returns true if a trimmed line can be a Markdown table row (standard `| a | b |` OR borderless `a | b`).

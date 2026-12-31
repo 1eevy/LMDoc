@@ -827,25 +827,17 @@ fn parse_ordered_line(trimmed: &str) -> Option<(u32, &str)> {
 
 fn detect_callout<'a>(lines: &[&'a str]) -> Option<(CalloutKind, Option<String>, Vec<&'a str>)> {
     let first = lines.first()?.trim();
-    let (kind, rest) = if let Some(r) = first
-        .strip_prefix("[!NOTE]")
-        .or_else(|| first.strip_prefix("[!INFO]"))
-        .or_else(|| first.strip_prefix("[!SUMMARY]"))
-    {
-        (CalloutKind::Note, r)
-    } else if let Some(r) = first
-        .strip_prefix("[!TIP]")
-        .or_else(|| first.strip_prefix("[!SUCCESS]"))
-    {
-        (CalloutKind::Tip, r)
-    } else if let Some(r) = first
-        .strip_prefix("[!WARNING]")
-        .or_else(|| first.strip_prefix("[!CAUTION]"))
-    {
-        (CalloutKind::Warning, r)
-    } else {
-        let r = first.strip_prefix("[!IMPORTANT]")?;
-        (CalloutKind::Important, r)
+    let after_open = first.strip_prefix("[!")?;
+    let close = after_open.find(']')?;
+    let tag = after_open[..close].trim().to_ascii_uppercase();
+    let rest = &after_open[close + 1..];
+    let kind = match tag.as_str() {
+        "NOTE" | "INFO" | "SUMMARY" | "ABSTRACT" | "TLDR" | "EXAMPLE" | "QUOTE" | "QUESTION"
+        | "FAQ" | "TODO" => CalloutKind::Note,
+        "TIP" | "HINT" | "SUCCESS" | "CHECK" | "DONE" => CalloutKind::Tip,
+        "WARNING" | "CAUTION" | "ATTENTION" | "DANGER" | "ERROR" | "BUG" => CalloutKind::Warning,
+        "IMPORTANT" => CalloutKind::Important,
+        _ => return None,
     };
     let title = {
         let t = rest.trim();
@@ -1600,6 +1592,61 @@ fn parse_inlines_with_marks(
             }
         }
 
+        // Pandoc/LLM inline subscript `H~2~O` and superscript `x^2^` / `10^-6^` / `SO~4~^2-^`
+        // Strictly guarded: must follow an alphanumeric/delimiter char, no whitespace, short span (<= 16 chars).
+        if (rest.starts_with('~') && !rest.starts_with("~~")) || rest.starts_with('^') {
+            let delim = rest.as_bytes()[0] as char;
+            let prev_ok = i > 0
+                && input[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || matches!(c, ')' | ']' | '~' | '^'));
+            if prev_ok {
+                if let Some(rel_end) = rest[1..].find(delim) {
+                    let inner = &rest[1..1 + rel_end];
+                    let char_cnt = inner.chars().count();
+                    let valid_inner = (1..=16).contains(&char_cnt)
+                        && !inner.chars().any(|c| c.is_whitespace() || matches!(c, '$' | '`' | '~' | '^' | '\n'));
+                    if valid_inner {
+                        flush_plain(&mut plain_buf, &mut nodes);
+                        let mark = if delim == '^' {
+                            Mark::Superscript
+                        } else {
+                            Mark::Subscript
+                        };
+                        let mut next_marks = inherited.to_vec();
+                        if !next_marks.contains(&mark) {
+                            next_marks.push(mark);
+                        }
+                        nodes.push(InlineNode::marked(inner, next_marks));
+                        i += 1 + rel_end + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // Decode standard HTML entities in raw Markdown prose (e.g. `&times;`, `&deg;`, `&le;`, `&nbsp;`, `&#8212;`)
+        // outside inline code and math so Copy-Button Markdown / imported .md files never leak literal entities.
+        if rest.starts_with('&') {
+            if let Some(semi) = rest[1..rest.len().min(12)].find(';') {
+                let entity = &rest[..=semi + 1];
+                let body = &entity[1..entity.len() - 1];
+                if !body.is_empty()
+                    && body
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'#')
+                {
+                    let decoded = decode_html_entities(entity);
+                    if decoded != entity {
+                        plain_buf.push_str(&decoded);
+                        i += entity.len();
+                        continue;
+                    }
+                }
+            }
+        }
+
         let ch = rest.chars().next().unwrap();
 
         // Normalize LLM Unicode superscript/subscript glyphs (e.g. H₂O, Nd₂Fe₁₄B, SO₄²⁻, m/s²,
@@ -1910,15 +1957,43 @@ fn find_valid_inline_math_end(after_open: &str) -> Option<usize> {
                 || trimmed.contains('_')
                 || trimmed.contains('{')
                 || trimmed.contains('}');
+            let has_math_rel_op = trimmed.contains('<')
+                || trimmed.contains('>')
+                || trimmed.contains('+')
+                || trimmed.contains('±')
+                || trimmed.contains('×')
+                || trimmed.contains('≤')
+                || trimmed.contains('≥')
+                || trimmed.contains('≠')
+                || trimmed.contains('≈')
+                || trimmed.contains('→');
             let starts_with_digit = trimmed.starts_with(|c: char| c.is_ascii_digit());
             let has_cjk = trimmed.chars().any(is_cjk_or_fullwidth_punct);
             let has_latex_text_cmd = trimmed.contains(r"\text")
                 || trimmed.contains(r"\mathrm")
                 || trimmed.contains(r"\operatorname");
 
-            // Space-padded `$ ... $`: require strong LaTeX signal, non-digit start, and no bare CJK prose
+            // Space-padded `$ ... $`: accept strong LaTeX signal OR simple math relations (`$ x > 0 $`,
+            // `$ a + b $`) when non-digit start, no bare CJK prose, and not multi-word English prose.
             if padded_open || padded_close {
-                if has_latex_signal && !starts_with_digit && (!has_cjk || has_latex_text_cmd) {
+                let non_math_words = trimmed
+                    .split_whitespace()
+                    .filter(|w| {
+                        w.len() >= 3
+                            && w.bytes().all(|b| b.is_ascii_alphabetic())
+                            && !matches!(
+                                w.to_ascii_lowercase().as_str(),
+                                "sin" | "cos" | "tan" | "cot" | "sec" | "csc" | "log" | "exp"
+                                    | "lim" | "max" | "min" | "sup" | "inf" | "det" | "dim"
+                                    | "ker" | "mod" | "gcd" | "lcm" | "arg" | "deg" | "var"
+                                    | "cov" | "std" | "abs" | "sgn"
+                            )
+                    })
+                    .count();
+                if (has_latex_signal || (has_math_rel_op && non_math_words == 0))
+                    && !starts_with_digit
+                    && (!has_cjk || has_latex_text_cmd)
+                {
                     return Some(abs);
                 }
                 return None;

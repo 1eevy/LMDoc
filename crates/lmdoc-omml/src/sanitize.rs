@@ -178,14 +178,16 @@ fn split_text_with_inline_math(prefix_cmd: &str, body: &str) -> String {
 }
 
 /// Normalizes unambiguous OCR fullwidth math operators/punctuation (`＝`, `＋`, `－`, `＜`, `＞`,
-/// `（`, `）`, `，`, `：`), Unicode minus (`−`), and all Unicode superscript/subscript characters
-/// (`²`, `³`, `⁻¹`, `⁺`, `ᵀ`, `ⁿ`, `₂`, `₁₄`, `ₛ`, `ᵢ`, `ᵦ`, etc.)
+/// `（`, `）`, `［`, `］`, `，`, `：`, `；`, `／`, `｜`, `！`), Unicode minus (`−`), Unicode primes
+/// (`′`/`″`/`‴`), common vulgar fractions (`½`/`⅓`/`⅔`/`¼`/`¾`), and all Unicode superscript/subscript
+/// characters (`²`, `³`, `⁻¹`, `⁺`, `ᵀ`, `ⁿ`, `₂`, `₁₄`, `ₛ`, `ᵢ`, `ᵦ`, etc.)
 /// ONLY outside `\text{...}` / `\textrm{...}` / `\mbox{...}` / `\hbox{...}` groups.
 fn normalize_ocr_unicode_outside_text(input: &str) -> String {
     let needs_work = input.chars().any(|c| {
         matches!(
             c,
-            '＝' | '＋' | '－' | '＜' | '＞' | '（' | '）' | '，' | '：' | '−'
+            '＝' | '＋' | '－' | '＜' | '＞' | '（' | '）' | '［' | '］' | '，' | '：' | '；'
+                | '／' | '｜' | '！' | '−' | '′' | '″' | '‴' | '½' | '⅓' | '⅔' | '¼' | '¾'
         ) || unicode_superscript_to_latex(c).is_some()
             || unicode_subscript_to_latex(c).is_some()
     });
@@ -268,19 +270,32 @@ fn normalize_ocr_unicode_outside_text(input: &str) -> String {
             i = j;
             continue;
         }
-        let mapped = match chars[i] {
-            '＝' => '=',
-            '＋' => '+',
-            '－' | '−' => '-',
-            '＜' => '<',
-            '＞' => '>',
-            '（' => '(',
-            '）' => ')',
-            '，' => ',',
-            '：' => ':',
-            other => other,
-        };
-        out.push(mapped);
+        match chars[i] {
+            '＝' => out.push('='),
+            '＋' => out.push('+'),
+            '－' | '−' => out.push('-'),
+            '＜' => out.push('<'),
+            '＞' => out.push('>'),
+            '（' => out.push('('),
+            '）' => out.push(')'),
+            '［' => out.push('['),
+            '］' => out.push(']'),
+            '，' => out.push(','),
+            '：' => out.push(':'),
+            '；' => out.push(';'),
+            '／' => out.push('/'),
+            '｜' => out.push('|'),
+            '！' => out.push('!'),
+            '′' => out.push('\''),
+            '″' => out.push_str("''"),
+            '‴' => out.push_str("'''"),
+            '½' => out.push_str(r"\frac{1}{2}"),
+            '⅓' => out.push_str(r"\frac{1}{3}"),
+            '⅔' => out.push_str(r"\frac{2}{3}"),
+            '¼' => out.push_str(r"\frac{1}{4}"),
+            '¾' => out.push_str(r"\frac{3}{4}"),
+            other => out.push(other),
+        }
         i += 1;
     }
 
@@ -1030,6 +1045,11 @@ mod tests {
         assert_eq!(
             sanitize_latex(r"Mₛ + \text{H₂O, 10⁻⁶}"),
             r"M_{s} + \text{H₂O, 10⁻⁶}"
+        );
+        // Fullwidth brackets, Unicode primes (interacting cleanly with double-script repair), and vulgar fractions
+        assert_eq!(
+            sanitize_latex(r"f′^2(x) ＝ ½［a；b］＋ ¾"),
+            r"{f'}^2(x) = \frac{1}{2}[a;b]+ \frac{3}{4}"
         );
     }
 }

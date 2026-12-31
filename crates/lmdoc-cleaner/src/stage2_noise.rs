@@ -13,15 +13,23 @@ use std::sync::OnceLock;
 ///   a single-line document.
 pub fn purify_noise(input: &str, opts: &CleanOptions, stats: &mut CleanStats) -> String {
     // 1. Strip genuinely invisible noise (ZWSP, ZWNJ, BOM, soft hyphen, bidi LRM/RLM, word joiner)
-    //    & normalize line endings. Intentionally preserve `\u{200D}` (ZWJ) so compound emojis stay intact.
+    //    & normalize line endings and exotic Unicode spaces (NBSP, narrow NBSP, en/em/thin spaces,
+    //    LS/PS). Intentionally preserve `\u{200D}` (ZWJ) and `\u{3000}` (CJK ideographic space).
     let s = input
         .replace("\r\n", "\n")
-        .replace('\r', "\n")
+        .replace(['\r', '\u{2028}'], "\n")
+        .replace('\u{2029}', "\n\n")
         .replace(
             ['\u{200B}', '\u{200C}', '\u{200E}', '\u{200F}', '\u{2060}', '\u{FEFF}', '\u{00AD}'],
             "",
         )
-        .replace('\u{00A0}', " ");
+        .replace(
+            [
+                '\u{00A0}', '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}', '\u{2006}', '\u{2007}',
+                '\u{2008}', '\u{2009}', '\u{200A}', '\u{202F}', '\u{205F}',
+            ],
+            " ",
+        );
 
     // 2. Strip `<think>...</think>` blocks ONLY outside fenced code blocks
     let s = if opts.strip_thinking_blocks {
@@ -30,11 +38,11 @@ pub fn purify_noise(input: &str, opts: &CleanOptions, stats: &mut CleanStats) ->
         s
     };
 
-    // 3. Process line-by-line with CommonMark fence + display-math tracking & inline-code/math protection
+    // 3. Process line-by-line with CommonMark fence + bounded display-math tracking & inline-code/math protection
     let raw_lines: Vec<&str> = s.lines().collect();
     let mut lines: Vec<String> = Vec::with_capacity(raw_lines.len());
     let mut active_fence: Option<(u8, usize)> = None;
-    let mut in_display_math = false;
+    let mut active_math_closer: Option<&'static str> = None;
 
     for (idx, line) in raw_lines.iter().enumerate() {
         let trimmed = line.trim();
@@ -51,12 +59,16 @@ pub fn purify_noise(input: &str, opts: &CleanOptions, stats: &mut CleanStats) ->
         }
 
         let trimmed_no_punct = trimmed.trim_end_matches(['。', '.', ',', '，', ';', '；']);
-        if trimmed_no_punct == "$$" {
-            in_display_math = !in_display_math;
+        if let Some(closer) = active_math_closer {
+            if trimmed_no_punct == closer || trimmed_no_punct.ends_with(closer) {
+                active_math_closer = None;
+            }
             lines.push((*line).to_string());
             continue;
         }
-        if in_display_math {
+        // Bounded look-ahead for multi-line `$$`, `\[`, `\\[` so unclosed delimiters never swallow the doc
+        if let Some(closer) = detect_multiline_math_opener(trimmed, trimmed_no_punct, &raw_lines[idx + 1..]) {
+            active_math_closer = Some(closer);
             lines.push((*line).to_string());
             continue;
         }
@@ -217,7 +229,7 @@ fn strip_citations_in_plain_segment(seg: &str, stats: &mut CleanStats) -> String
     static CITATION_RE: OnceLock<Regex> = OnceLock::new();
     let re = CITATION_RE.get_or_init(|| {
         Regex::new(
-            r"(?:【\d+(?::\d+)?†[^】]*】|\[\d+(?::\d+)?†[^\]]*\]|\[citation:\d+(?:[,，-]\d+)*\]|\[cite:\s*[\d,\s-]+\]|\[cite_(?:start|end)\]|\(\s*\[[^\]\n]{1,60}\]\(https?://[^)\s]*utm_source=chatgpt\.com[^)\s]*\)\s*\)|\[[^\]\n]{1,60}\]\(https?://[^)\s]*utm_source=chatgpt\.com[^)\s]*\)|\[\[\d{1,3}\]\]\(https?://[^)\s]+\)|\(\s*\[\d{1,3}\]\(https?://[^)\s]+\)\s*\)|(?:\[\d{1,3}\]\(https?://[^)\s]+\)){2,}|:?contentReference\[[^\]]+\]\{[^}]*\}|\u{E200}[^\u{E201}]*\u{E201}|\[\^\d+(?:[,，-]\d+)*\^\]|\^\[\d+(?:[,，-]\d+)*\]\^|\[\[\d+(?:[,，\s-]+\d+)*\]\]|(?:\[[1-9]\d{0,2}\]){2,})",
+            r"(?:【\d+(?::\d+)?†[^】]*】|\[\d+(?::\d+)?†[^\]]*\]|\[citation:\d+(?:[,，-]\d+)*\]|\[cite:\s*[\d,\s-]+\]|\[cite_(?:start|end)\]|\(\s*\[[^\]\n]{1,60}\]\(https?://[^)\s]*utm_source=(?:chatgpt\.com|openai|perplexity|kimi|deepseek)[^)\s]*\)\s*\)|\[[^\]\n]{1,60}\]\(https?://[^)\s]*utm_source=(?:chatgpt\.com|openai|perplexity|kimi|deepseek)[^)\s]*\)|\[\[\d{1,3}\]\]\(https?://[^)\s]+\)|\(\s*\[\d{1,3}\]\(https?://[^)\s]+\)\s*\)|(?:\[\d{1,3}\]\(https?://[^)\s]+\)){2,}|:?contentReference\[[^\]]+\]\{[^}]*\}|\u{E200}[^\u{E201}]*\u{E201}|\[\^\d+(?:[,，-]\d+)*\^\]|\^\[\d+(?:[,，-]\d+)*\]\^|\[\[\d+(?:[,，\s-]+\d+)*\]\]|(?:\[[1-9]\d{0,2}\]){2,})",
         )
         .unwrap()
     });
@@ -294,6 +306,35 @@ fn find_unescaped_delim(haystack: &str, delim: &str) -> Option<usize> {
     None
 }
 
+fn detect_multiline_math_opener(
+    trimmed: &str,
+    trimmed_no_punct: &str,
+    following: &[&str],
+) -> Option<&'static str> {
+    let closer = if trimmed == "$$"
+        || (trimmed.starts_with("$$") && !trimmed_no_punct.ends_with("$$"))
+    {
+        "$$"
+    } else if trimmed.starts_with(r"\\[") && !trimmed_no_punct.ends_with(r"\\]") {
+        r"\\]"
+    } else if trimmed.starts_with(r"\[") && !trimmed_no_punct.ends_with(r"\]") {
+        r"\]"
+    } else {
+        return None;
+    };
+    for l in following {
+        let t = l.trim();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            return None;
+        }
+        let np = t.trim_end_matches(['。', '.', ',', '，', ';', '；']);
+        if np == closer || np.ends_with(closer) {
+            return Some(closer);
+        }
+    }
+    None
+}
+
 fn is_leaked_ui_chrome_line(trimmed: &str, following_lines: &[&str]) -> bool {
     // High-confidence UI button phrases across ChatGPT / Claude / DeepSeek / Doubao / Qwen / Kimi
     if matches!(
@@ -313,6 +354,25 @@ fn is_leaked_ui_chrome_line(trimmed: &str, following_lines: &[&str]) -> bool {
             | "Stop generating"
     ) {
         return true;
+    }
+    // Standalone LLM platform disclaimer footers leaked during full-page or mobile app copy
+    if trimmed.chars().count() <= 90 && !is_structured_markdown_line(trimmed) {
+        const DISCLAIMERS: &[&str] = &[
+            "内容由 AI 生成，请仔细甄别",
+            "内容由AI生成，请仔细甄别",
+            "以上内容由 AI 生成，仅供参考",
+            "以上内容由AI生成，仅供参考",
+            "本回答由 AI 生成，内容仅供参考",
+            "本回答由AI生成，内容仅供参考",
+            "AI 可能会犯错，请核查重要信息",
+            "AI可能会犯错，请核查重要信息",
+            "ChatGPT can make mistakes. Check important info.",
+            "Claude can make mistakes. Please double-check responses.",
+            "Gemini may display inaccurate info",
+        ];
+        if DISCLAIMERS.iter().any(|d| trimmed.contains(d)) {
+            return true;
+        }
     }
     // Merged code-block header chrome when browser selection flattens `<span>python</span><button>Copy code</button>`
     if trimmed.len() <= 40 && (trimmed.contains("Copy") || trimmed.contains("copy") || trimmed.contains("代码")) {

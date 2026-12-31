@@ -520,11 +520,53 @@ function normalizeUnicodeOutsideText(latex: string): string {
       case "）":
         out += ")";
         break;
+      case "［":
+        out += "[";
+        break;
+      case "］":
+        out += "]";
+        break;
       case "，":
         out += ",";
         break;
       case "：":
         out += ":";
+        break;
+      case "；":
+        out += ";";
+        break;
+      case "／":
+        out += "/";
+        break;
+      case "｜":
+        out += "|";
+        break;
+      case "！":
+        out += "!";
+        break;
+      case "′":
+        out += "'";
+        break;
+      case "″":
+        out += "''";
+        break;
+      case "‴":
+        out += "'''";
+        break;
+      case "½":
+        out += "\\frac{1}{2}";
+        break;
+      case "⅓":
+        out += "\\frac{1}{3}";
+        break;
+      case "⅔":
+        out += "\\frac{2}{3}";
+        break;
+      case "¼":
+        out += "\\frac{1}{4}";
+        break;
+      case "¾":
+        out += "\\frac{3}{4}";
         break;
       default:
         out += ch;

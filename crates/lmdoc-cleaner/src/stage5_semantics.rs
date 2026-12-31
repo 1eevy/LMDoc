@@ -332,15 +332,16 @@ fn is_cjk_pseudo_code_prose(raw: &str) -> bool {
 
 fn strip_heading_prefix_inlines(content: &mut Vec<InlineNode>) -> bool {
     static HEADING_NUM_RE: OnceLock<Regex> = OnceLock::new();
+    static BARE_NUM_NODE_RE: OnceLock<Regex> = OnceLock::new();
     // Explicit section numbering patterns ONLY (never bare `\d+ ` like `2026 年度总结` or `3 个方法`):
     // - Multi-level decimal: `1.1 `, `2.3.4 `, `1.1. `
     // - Single-level decimal with explicit dot or Chinese enum comma: `1. `, `12. `, `1、` (1-3 digits, never 4-digit year `2026.`)
     // - Chinese numerals: `一、`, `十二、`
     // - Parenthesized numerals: `（一）`, `(1) `, `（12）`
-    // - Chapter/Section labels: `第1章 `, `第一章 `, `第2节 `
+    // - Chapter/Section labels: `第1章 `, `第一章：`, `第 1 章 `
     let re = HEADING_NUM_RE.get_or_init(|| {
         Regex::new(
-            r"^(?:\d+\.\d+(?:\.\d+)*\.?\s+|\d{1,3}[.）)]\s+|\d{1,3}、\s*|[一二三四五六七八九十]+(?:、\s*|\.\s+)|[（(][一二三四五六七八九十\d]+[）)]\s*|第[一二三四五六七八九十\d]+[章节部分篇]\s+|(?i)(?:Chapter|Section|Part)\s+\d+(?:\.\d+)*\s*[:：.\-]?\s+)",
+            r"^(?:\d+\.\d+(?:\.\d+)*\.?\s+|\d{1,3}[.）)]\s+|\d{1,3}、\s*|[一二三四五六七八九十]+(?:、\s*|\.\s+)|[（(][一二三四五六七八九十\d]+[）)]\s*|第\s*[一二三四五六七八九十\d]+\s*[章节部分篇]\s*(?:[:：.\-]\s*|\s+)|(?i)(?:Chapter|Section|Part)\s+\d+(?:\.\d+)*\s*[:：.\-]?\s+)",
         )
         .unwrap()
     });
@@ -356,6 +357,38 @@ fn strip_heading_prefix_inlines(content: &mut Vec<InlineNode>) -> bool {
             *text = stripped;
             if text.is_empty() {
                 content.remove(0);
+                if let Some(InlineNode::Text { text: next_text, .. }) = content.first_mut() {
+                    let trimmed = next_text.trim_start_matches([' ', '\t']).to_string();
+                    *next_text = trimmed;
+                    if next_text.is_empty() && content.len() > 1 {
+                        content.remove(0);
+                    }
+                }
+            }
+            return true;
+        }
+    }
+
+    // Handle split bold-number prefix like `## **1.1** 核心结论` or `## **第一章** 背景`
+    if content.len() >= 2 {
+        let bare_re = BARE_NUM_NODE_RE.get_or_init(|| {
+            Regex::new(
+                r"^(?:\d+\.\d+(?:\.\d+)*\.?|\d{1,3}[.、）)]|[一二三四五六七八九十]+[、.]|[（(][一二三四五六七八九十\d]+[）)]|第\s*[一二三四五六七八九十\d]+\s*[章节部分篇][:：.\-]?)$",
+            )
+            .unwrap()
+        });
+        let first_matches = matches!(
+            content.first(),
+            Some(InlineNode::Text { text, .. }) if bare_re.is_match(text.trim())
+        );
+        if first_matches {
+            content.remove(0);
+            if let Some(InlineNode::Text { text, .. }) = content.first_mut() {
+                let trimmed = text.trim_start_matches([' ', '\t', '：', ':', '、']).to_string();
+                *text = trimmed;
+                if text.is_empty() && content.len() > 1 {
+                    content.remove(0);
+                }
             }
             return true;
         }

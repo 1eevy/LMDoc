@@ -400,24 +400,22 @@ fn html_to_clean_markdown(html: &str, stats: &mut CleanStats) -> String {
 
     let tag_strong = TAG_STRONG_RE
         .get_or_init(|| Regex::new(r"(?is)<(?:strong|b)\b[^>]*>(.*?)</(?:strong|b)>").unwrap());
-    s = tag_strong.replace_all(&s, "**$1**").into_owned();
+    s = tag_strong
+        .replace_all(&s, |caps: &regex::Captures| wrap_inline_delim(&caps[1], "**")).into_owned();
 
-    // Native apps / Apple NSAttributedString / Google Docs / Gemini WebView inline-style bold & italic
+    // Native apps / Apple NSAttributedString / Google Docs / Gemini WebView inline-style marks
     static STYLE_BOLD_SPAN_RE: OnceLock<Regex> = OnceLock::new();
     let style_bold = STYLE_BOLD_SPAN_RE.get_or_init(|| {
         Regex::new(r#"(?is)<span\b[^>]*style=["'][^"']*font-weight\s*:\s*(?:bold|[6-9]00)[^"']*["'][^>]*>([^<]+)</span>"#)
             .unwrap()
     });
     s = style_bold
-        .replace_all(&s, |caps: &regex::Captures| {
-            let txt = caps[1].trim();
-            if txt.is_empty() { caps[1].to_string() } else { format!("**{txt}**") }
-        })
-        .into_owned();
+        .replace_all(&s, |caps: &regex::Captures| wrap_inline_delim(&caps[1], "**")).into_owned();
 
     let tag_em =
         TAG_EM_RE.get_or_init(|| Regex::new(r"(?is)<(?:em|i)\b[^>]*>(.*?)</(?:em|i)>").unwrap());
-    s = tag_em.replace_all(&s, "*$1*").into_owned();
+    s = tag_em
+        .replace_all(&s, |caps: &regex::Captures| wrap_inline_delim(&caps[1], "*")).into_owned();
 
     static STYLE_ITALIC_SPAN_RE: OnceLock<Regex> = OnceLock::new();
     let style_italic = STYLE_ITALIC_SPAN_RE.get_or_init(|| {
@@ -425,20 +423,43 @@ fn html_to_clean_markdown(html: &str, stats: &mut CleanStats) -> String {
             .unwrap()
     });
     s = style_italic
+        .replace_all(&s, |caps: &regex::Captures| wrap_inline_delim(&caps[1], "*")).into_owned();
+
+    static STYLE_STRIKE_SPAN_RE: OnceLock<Regex> = OnceLock::new();
+    let style_strike = STYLE_STRIKE_SPAN_RE.get_or_init(|| {
+        Regex::new(r#"(?is)<span\b[^>]*style=["'][^"']*text-decoration[^;"']*line-through[^"']*["'][^>]*>([^<]+)</span>"#)
+            .unwrap()
+    });
+    s = style_strike
+        .replace_all(&s, |caps: &regex::Captures| wrap_inline_delim(&caps[1], "~~")).into_owned();
+
+    static STYLE_UNDERLINE_SPAN_RE: OnceLock<Regex> = OnceLock::new();
+    let style_underline = STYLE_UNDERLINE_SPAN_RE.get_or_init(|| {
+        Regex::new(r#"(?is)<span\b[^>]*style=["'][^"']*text-decoration[^;"']*underline[^"']*["'][^>]*>([^<]+)</span>"#)
+            .unwrap()
+    });
+    s = style_underline
         .replace_all(&s, |caps: &regex::Captures| {
-            let txt = caps[1].trim();
-            if txt.is_empty() { caps[1].to_string() } else { format!("*{txt}*") }
+            let raw = &caps[1];
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                raw.to_string()
+            } else {
+                format!("<u>{trimmed}</u>")
+            }
         })
         .into_owned();
 
     let tag_del = TAG_DEL_RE
         .get_or_init(|| Regex::new(r"(?is)<(?:del|s|strike)\b[^>]*>(.*?)</(?:del|s|strike)>").unwrap());
-    s = tag_del.replace_all(&s, "~~$1~~").into_owned();
+    s = tag_del
+        .replace_all(&s, |caps: &regex::Captures| wrap_inline_delim(&caps[1], "~~")).into_owned();
 
     static TAG_MARK_RE: OnceLock<Regex> = OnceLock::new();
     let tag_mark =
         TAG_MARK_RE.get_or_init(|| Regex::new(r"(?is)<mark\b[^>]*>(.*?)</mark>").unwrap());
-    s = tag_mark.replace_all(&s, "==$1==").into_owned();
+    s = tag_mark
+        .replace_all(&s, |caps: &regex::Captures| wrap_inline_delim(&caps[1], "==")).into_owned();
 
     static TAG_IMG_RE: OnceLock<Regex> = OnceLock::new();
     let tag_img = TAG_IMG_RE.get_or_init(|| Regex::new(r"(?is)<img\b[^>]*/?>").unwrap());
@@ -455,6 +476,37 @@ fn html_to_clean_markdown(html: &str, stats: &mut CleanStats) -> String {
     s = tag_img
         .replace_all(&s, |caps: &regex::Captures| {
             let tag = &caps[0];
+            let tag_lower = tag.to_ascii_lowercase();
+            let alt = img_alt
+                .captures(tag)
+                .map(|c| decode_html_entities(c[1].trim()))
+                .unwrap_or_default();
+            // Recover Zhihu (`data-eeimg` / `ztext-math` / `zhihu.com/equation`) and Wikipedia
+            // (`mwe-math-fallback-image`) rendered math <img> tags directly into LaTeX
+            let is_math_img = !alt.is_empty()
+                && (tag_lower.contains("ztext-math")
+                    || tag_lower.contains("data-eeimg")
+                    || tag_lower.contains("mwe-math-fallback-image")
+                    || tag_lower.contains("zhihu.com/equation"));
+            if is_math_img {
+                let mut tex = alt.trim().to_string();
+                let is_display = tag_lower.contains("mwe-math-fallback-image-display")
+                    || tex.ends_with(r"\\");
+                if tex.ends_with(r"\\") {
+                    tex = tex.trim_end_matches(r"\\").trim().to_string();
+                }
+                if !tex.is_empty() {
+                    stats.extracted_katex_nodes += 1;
+                    let rendered = if is_display {
+                        format!("\n$$\n{tex}\n$$\n")
+                    } else {
+                        format!("${tex}$")
+                    };
+                    let idx = saved_math_blocks.len();
+                    saved_math_blocks.push(rendered);
+                    return format!("__LMDOC_MATH_BLOCK_{idx}__");
+                }
+            }
             let primary = img_src
                 .captures(tag)
                 .and_then(|c| c.get(1))
@@ -472,10 +524,6 @@ fn html_to_clean_markdown(html: &str, stats: &mut CleanStats) -> String {
             if src.is_empty() || src.starts_with("data:image/svg+xml") {
                 return String::new();
             }
-            let alt = img_alt
-                .captures(tag)
-                .map(|c| c[1].trim().to_string())
-                .unwrap_or_default();
             format!("\n![{alt}]({src})\n")
         })
         .into_owned();
@@ -806,9 +854,14 @@ fn replace_math_attr_with_regex(
         let raw_tex = caps.get(3).or_else(|| caps.get(4)).map(|m| m.as_str()).unwrap_or("");
         let mut tex = decode_html_entities(raw_tex.trim());
         let mut force_block = false;
-        if tex.starts_with("$$") && tex.ends_with("$$") && tex.len() > 4 {
+        if ((tex.starts_with("$$") && tex.ends_with("$$"))
+            || (tex.starts_with(r"\[") && tex.ends_with(r"\]")))
+            && tex.len() > 4
+        {
             tex = tex[2..tex.len() - 2].trim().to_string();
             force_block = true;
+        } else if tex.starts_with(r"\(") && tex.ends_with(r"\)") && tex.len() > 4 {
+            tex = tex[2..tex.len() - 2].trim().to_string();
         } else if tex.starts_with('$') && tex.ends_with('$') && tex.len() > 2 && !tex.starts_with("$$") {
             tex = tex[1..tex.len() - 1].trim().to_string();
         }
@@ -1146,6 +1199,20 @@ fn find_balanced_tag_end(lower: &str, tag: &str, start_after_open: usize) -> Opt
     None
 }
 
+/// Hoists leading/trailing spaces outside inline Markdown delimiters (`**`, `*`, `~~`, `==`)
+/// and drops empty formatted tags so `<strong> </strong>` never emits `****` and `<em> x </em>` parses cleanly.
+fn wrap_inline_delim(raw: &str, delim: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return raw.to_string();
+    }
+    let lead_len = raw.len() - raw.trim_start().len();
+    let trail_len = raw.len() - raw.trim_end().len();
+    let lead = &raw[..lead_len];
+    let trail = &raw[raw.len() - trail_len..];
+    format!("{lead}{delim}{trimmed}{delim}{trail}")
+}
+
 fn find_tag_open(haystack: &str, open_prefix: &str) -> Option<usize> {
     let mut search_from = 0;
     while let Some(rel) = haystack[search_from..].find(open_prefix) {
@@ -1153,6 +1220,14 @@ fn find_tag_open(haystack: &str, open_prefix: &str) -> Option<usize> {
         let after_idx = idx + open_prefix.len();
         let next_byte = haystack.as_bytes().get(after_idx).copied();
         if matches!(next_byte, Some(b' ' | b'>' | b'\t' | b'\n' | b'\r' | b'/')) {
+            // Skip self-closing `<tag .../>` so it does not falsely increment nesting depth
+            if let Some(gt_rel) = haystack[after_idx..].find('>') {
+                let tag_body = haystack[after_idx..after_idx + gt_rel].trim_end();
+                if tag_body.ends_with('/') {
+                    search_from = after_idx + gt_rel + 1;
+                    continue;
+                }
+            }
             return Some(idx);
         }
         search_from = after_idx;
